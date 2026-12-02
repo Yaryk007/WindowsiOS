@@ -1,0 +1,690 @@
+From f99ff6c8c30d293349b4561b6aeb200f2de84df4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=D0=AF=D1=80=D0=BE=D1=81=D0=BB=D0=B0=D0=B2=20=D0=9B=D0=B8?=
+ =?UTF-8?q?=D1=87=D0=BA=D0=BE?= <yaryk.lychko@gmail.com>
+Date: Tue, 1 Dec 2026 17:58:37 +0000
+Subject: [PATCH] Expose native Windows multitouch and switch input for
+ connected peripherals
+
+---
+ README.md                                   |   7 +-
+ devices/virtio_gpu.c                        |  22 +++-
+ devices/xhci.c                              |  66 +++++++++-
+ devices/xhci.h                              |  12 +-
+ host/winvm.c                                |   4 +
+ host/winvm.h                                |   2 +
+ ios/OnDevice/App/Info.plist                 |   2 +
+ ios/OnDevice/App/LocalHomeView.swift        |  19 ++-
+ ios/OnDevice/App/LocalMachineDownload.swift |  17 +++
+ ios/OnDevice/App/LocalSetup.swift           |  18 ++-
+ ios/OnDevice/App/WindowsGuestView.swift     |   4 +
+ ios/Sources/Info.plist                      |   2 +
+ ios/Sources/MetalDisplayView.swift          | 129 ++++++++++++++++++--
+ ios/Sources/Native/winios_bridge.h          |   2 +
+ ios/Sources/Native/winios_bridge.m          |   4 +
+ 15 files changed, 279 insertions(+), 31 deletions(-)
+
+diff --git a/README.md b/README.md
+index 1dee893..0d5dc1a 100644
+--- a/README.md
++++ b/README.md
+@@ -40,8 +40,9 @@ Both screenshots are from a physical iPhone Duo.
+ - **Boot Windows on the device.** The app runs a prepared Windows 11 Arm64 virtual machine with the upstream ARM64 JIT engine and a Metal display.
+ - **Pair on-device.** iOS and iPadOS 27 or later support pairing in Developer Mode. On version 26, import a pairing record for that device.
+ - **Use Windows full-screen or in Laptop mode.** Automatic layout uses the half-open hinge in portrait on iPhone Duo. You can also select either layout manually from the session menu.
+-- **Zoom into the desktop.** Pinch up to 4×, swipe to pan in direct-touch mode, and use two fingers to scroll inside Windows. **Reset Zoom** restores the starting view.
+-- **Change the Windows resolution.** Enable **VirtIO Display**, then use **Install Display Driver** from the Windows session menu. Choose a resolution in Windows Display settings. [Display setup](docs/building.md#change-the-windows-display-resolution)
++- **Use Windows by touch.** The guest sees a USB HID touchscreen with two simultaneous contacts. Use a finger to drag, or pinch inside a touch-aware Windows app. Turn on **Trackpad on Display** for pointer gestures and local zoom.
++- **Connect a keyboard and mouse.** The session detects hardware that iOS exposes through Game Controller. With both connected, the canvas takes keyboard focus and switches to pointer controls. Disconnect either accessory to restore the selected touch or trackpad mode.
++- **Change the Windows resolution.** Enable **VirtIO Display**, then use **Install Display Driver** from the Windows session menu. Open **Windows Display Settings** from the session menu to adjust scaling and resolution. Available VirtIO modes include 900 × 1600 and 1080 × 1920 for portrait use. [Display setup](docs/building.md#change-the-windows-display-resolution)
+ - **Monitor RAM and thermals.** Turn on **Show RAM and Thermal Status** from the launcher or the Windows session menu to see app memory usage and the device’s thermal status.
+ 
+ ## Getting started
+@@ -59,7 +60,7 @@ Use the `Windows-iOS-<version>-SideStore.ipa` build. It packages the app without
+ 
+ ### Where Windows comes from
+ 
+-Supply your own Windows installer and prepare the VM on a Mac, or import a compatible VM you already have. The app ships without Windows media. The in-app downloader accepts a [manifest for a prepared VM](docs/building.md#offer-an-in-app-download), and the provisioning script expects the [Windows 11 24H2 Arm64 retail ESD](docs/building.md#prepare-a-windows-vm).
++Supply your own Windows installer and prepare the VM on a Mac, or import a compatible VM you already have. **Download Windows → Microsoft installer** downloads the English (US) Arm64 ESD directly from Microsoft, verifies its SHA-256 checksum, and saves it under Windows iOS/Downloads in Files. Transfer it to the Mac provisioning guide’s `work/downloads` folder to prepare a bootable VM. The in-app downloader accepts a [manifest for a prepared VM](docs/building.md#offer-an-in-app-download), and the provisioning script expects the [Windows 11 24H2 Arm64 retail ESD](docs/building.md#prepare-a-windows-vm).
+ 
+ ## Credits
+ 
+diff --git a/devices/virtio_gpu.c b/devices/virtio_gpu.c
+index e410d0d..e40461f 100644
+--- a/devices/virtio_gpu.c
++++ b/devices/virtio_gpu.c
+@@ -65,7 +65,7 @@ typedef struct HvGpu {
+     size_t allocated;
+     uint32_t scanout_id;
+     GpuRect scanout;
+-    uint8_t edid[128];
++    uint8_t edid[256];
+ } HvGpu;
+ 
+ _Static_assert(sizeof(GpuHeader) == 24, "VirtIO GPU control header");
+@@ -90,7 +90,7 @@ static void detailed_timing(uint8_t *d, uint32_t w, uint32_t h) {
+     d[17] = 0x1a;
+ }
+ 
+-static void make_edid(uint8_t edid[128]) {
++static void make_edid(uint8_t edid[256]) {
+     const uint8_t magic[] = {0, 255, 255, 255, 255, 255, 255, 0};
+     memcpy(edid, magic, sizeof magic);
+     edid[8] = 0x5d; /* Vendor code WIN */
+@@ -117,9 +117,21 @@ static void make_edid(uint8_t edid[128]) {
+     detailed_timing(edid + 72, 2048, 1536);
+     detailed_timing(edid + 90, 2732, 2048);
+     detailed_timing(edid + 108, HV_DISPLAY_MAX_WIDTH, HV_DISPLAY_MAX_HEIGHT);
+-    uint8_t sum = 0;
+-    for (size_t i = 0; i < 127; i++) sum += edid[i];
+-    edid[127] = (uint8_t)-sum;
++    edid[126] = 1;
++    /* CTA extension with portrait and widescreen timings for touch displays. */
++    uint8_t *cta = edid + 128;
++    cta[0] = 2;
++    cta[1] = 3;
++    cta[2] = 4;
++    detailed_timing(cta + 4, 900, 1600);
++    detailed_timing(cta + 22, 1080, 1920);
++    detailed_timing(cta + 40, 1600, 900);
++    detailed_timing(cta + 58, 1920, 1080);
++    for (size_t offset = 0; offset < 256; offset += 128) {
++        uint8_t sum = 0;
++        for (size_t i = 0; i < 127; i++) sum += edid[offset + i];
++        edid[offset + 127] = (uint8_t)-sum;
++    }
+ }
+ 
+ static GpuResource *find_resource(HvGpu *gpu, uint32_t id) {
+diff --git a/devices/xhci.c b/devices/xhci.c
+index 5201e90..4c9ba14 100644
+--- a/devices/xhci.c
++++ b/devices/xhci.c
+@@ -124,6 +124,34 @@ static const uint8_t tab_config_desc[34] = {
+     7, 5, 0x81, 3, 8, 0, 1,                                       /* EP1 IN, 8 bytes max, 1 ms */
+ };
+ 
++/* Port 3: Windows parallel-mode two-contact touchscreen. */
++#define FINGER_FIELDS     0x05, 0x0d, 0x09, 0x22, 0xa1, 2,       /* Finger logical collection */ \
++    0x09, 0x42, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 1, 0x81, 2, \
++    0x75, 7, 0x81, 3,                       /* tip switch and padding */ \
++    0x09, 0x51, 0x25, 127, 0x75, 8, 0x81, 2, /* contact ID */ \
++    0x05, 1, 0x26, 0xff, 0x7f, 0x75, 16, \
++    0x55, 0x0e, 0x65, 0x11,                 /* hundredths of a cm */ \
++    0x09, 0x30, 0x46, 0x40, 0x06, 0x81, 2,  /* X */ \
++    0x09, 0x31, 0x46, 0x84, 0x03, 0x81, 2,  /* Y */ \
++    0x45, 0, 0x55, 0, 0x65, 0, 0xc0
++static const uint8_t touch_report_desc[] = {
++    0x05, 0x0d, 0x09, 4, 0xa1, 1, 0x85, 1,
++    FINGER_FIELDS, FINGER_FIELDS,
++    0x05, 0x0d, 0x09, 0x56, 0x27, 0xff, 0xff, 0, 0,
++    0x55, 0x0c, 0x66, 1, 0x10, 0x81, 2,    /* scan time, 100 us */
++    0x55, 0, 0x65, 0, 0x09, 0x54, 0x25, 2, 0x75, 8, 0x81, 2,
++    0x85, 2, 0x09, 0x55, 0xb1, 2, 0xc0     /* maximum contact count */
++};
++#undef FINGER_FIELDS
++static const uint8_t touch_device_desc[] = {
++    18, 1, 0, 2, 0, 0, 0, 64, 0x27, 6, 3, 0, 0, 1, 1, 6, 7, 1
++};
++static const uint8_t touch_config_desc[] = {
++    9, 2, 34, 0, 1, 1, 0, 0x80, 50,
++    9, 4, 0, 0, 1, 3, 0, 0, 0,
++    9, 0x21, 0x11, 1, 0, 1, 0x22, sizeof touch_report_desc, 0,
++    7, 5, 0x81, 3, 16, 0, 1
++};
+ static const char *const strings[] = {
+     NULL,
+     "WindowsiOS",
+@@ -131,6 +159,7 @@ static const char *const strings[] = {
+     "KBD01",
+     "WindowsiOS USB Tablet",
+     "TAB01",
++    "WindowsiOS Touchscreen", "TOUCH01",
+ };
+ 
+ static int xlog(void) {
+@@ -279,6 +308,12 @@ static int control(HvXhci *x, HvXhciSlot *sl, const uint8_t setup[8], uint8_t *o
+     const uint8_t *rep_d = is_tab ? tab_report_desc : kbd_report_desc;
+     int rep_d_len = is_tab ? (int)sizeof(tab_report_desc) : (int)sizeof(kbd_report_desc);
+ 
++    if (sl->port == 3) {
++        dev_d = touch_device_desc;
++        cfg_d = touch_config_desc;
++        rep_d = touch_report_desc;
++        rep_d_len = sizeof touch_report_desc;
++    }
+     if (type == 0x80 && req == 6) { /* GET_DESCRIPTOR (device) */
+         uint8_t dt = value >> 8, idx = value & 0xff;
+         if (dt == 1) src = dev_d, len = 18;
+@@ -312,7 +347,11 @@ static int control(HvXhci *x, HvXhciSlot *sl, const uint8_t setup[8], uint8_t *o
+         tmp[0] = 0;
+         src = tmp, len = 1;
+     } else if (type == 0xa1 && req == 1) { /* GET_REPORT */
+-        if (is_tab) src = x->tab_state, len = 6;
++        if (sl->port == 3) {
++            if (value != 0x0302) return -1;
++            tmp[0] = 2; tmp[1] = 2;
++            src = tmp; len = 2;
++        } else if (is_tab) src = x->tab_state, len = 6;
+         else src = x->state, len = 8;
+     } else if (type == 0xa1 && req == 2) { /* GET_IDLE */
+         tmp[0] = sl->idle;
+@@ -497,6 +536,12 @@ static void run_ep_in(HvXhci *x) {
+                 fprintf(stderr, "xhci: delivered tab report #%llu (btn=%02x)\n", (unsigned long long)x->delivered, rep[0]);
+         }
+     }
++    int slot = x->touch_slot;
++    while (slot && x->slots[slot].ep_running[HID_DCI_IN] && x->touch_head != x->touch_tail) {
++        const uint8_t *frame = x->touch_reports[x->touch_head % HV_XHCI_REPORTS];
++        if (!deliver_hid_in(x, slot, frame, 16)) break;
++        x->touch_head++;
++    }
+     pthread_mutex_unlock(&x->mu);
+ }
+ 
+@@ -517,7 +562,7 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
+     uint8_t slot_ctx[32], ep0[32];
+     rd(x, input + 32, slot_ctx, 32);
+     rd(x, input + 64, ep0, 32);
+-    int port = slot_ctx[6]; /* root hub port number (1 or 2) */
++    int port = slot_ctx[6]; /* root hub port number */
+     if (port < 1 || port > HV_XHCI_PORTS) return CC_TRB_ERROR;
+ 
+     uint32_t dw3 = (uint32_t)(bsr ? 1 : 2) << 27 | (uint32_t)(bsr ? 0 : slot);
+@@ -534,6 +579,7 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
+     x->slots[slot].idle = 0;
+     if (port == 1) x->kbd_slot = slot;
+     else if (port == 2) x->tab_slot = slot;
++    else if (port == 3) x->touch_slot = slot;
+     init_ring_from_ctx(x, slot, 1);
+     return CC_SUCCESS;
+ }
+@@ -602,6 +648,7 @@ static void run_commands(HvXhci *x) {
+         case TRB_DISABLE_SLOT:
+             if (slot >= 1 && slot <= HV_XHCI_SLOTS) {
+                 if (slot == x->kbd_slot) x->kbd_slot = 0;
++                if (slot == x->touch_slot) x->touch_slot = 0;
+                 if (slot == x->tab_slot) x->tab_slot = 0;
+                 memset(&x->slots[slot], 0, sizeof x->slots[slot]);
+             }
+@@ -727,6 +774,10 @@ static void reset(HvXhci *x) {
+     memset(x->slots, 0, sizeof x->slots);
+     x->kbd_slot = 0;
+     x->tab_slot = 0;
++    x->touch_slot = 0;
++    pthread_mutex_lock(&x->mu);
++    x->touch_head = x->touch_tail;
++    pthread_mutex_unlock(&x->mu);
+     ports_connect_init(x);
+     update_irq(x);
+ }
+@@ -918,6 +969,15 @@ void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
+     hv_machine_wake(x->m);
+ }
+ 
++void hv_xhci_touch(HvXhci *x, const uint8_t frame[16]) {
++    if (!x) return;
++    pthread_mutex_lock(&x->mu);
++    if (x->touch_tail - x->touch_head == HV_XHCI_REPORTS) x->touch_head++;
++    memcpy(x->touch_reports[x->touch_tail++ % HV_XHCI_REPORTS], frame, 16);
++    pthread_mutex_unlock(&x->mu);
++    hv_machine_wake(x->m);
++}
++
+ void hv_xhci_tablet(HvXhci *x, int abs_x, int abs_y, uint8_t buttons, int8_t wheel) {
+     if (!x) return;
+     if (abs_x < 0) abs_x = 0;
+@@ -975,7 +1035,7 @@ void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down) {
+ }
+ 
+ void hv_xhci_poll(HvXhci *x) {
+-    if (!x || (x->rhead == x->rtail && x->thead == x->ttail)) return;
++    if (!x) return;
+     run_ep_in(x);
+ }
+ 
+diff --git a/devices/xhci.h b/devices/xhci.h
+index a562a5d..02c5aed 100644
+--- a/devices/xhci.h
++++ b/devices/xhci.h
+@@ -8,9 +8,10 @@
+ /* xHCI 1.0 USB host controller (MSI-X + INTx) with:
+    - Port 1: USB HID Boot Keyboard
+    - Port 2: USB HID Absolute Tablet (0..32767 X/Y, L/R/M buttons, scroll wheel)
++   - Port 3: USB HID two-contact touchscreen
+    Zero guest drivers required in EDK2 UEFI or Windows 11 ARM64. */
+ #define HV_XHCI_SLOTS 8
+-#define HV_XHCI_PORTS 2
++#define HV_XHCI_PORTS 3
+ #define HV_XHCI_INTRS 4
+ #define HV_XHCI_EPS 32 /* device context index 1..31 */
+ #define HV_XHCI_REPORTS 256
+@@ -22,7 +23,7 @@ typedef struct HvXhciRing {
+ 
+ typedef struct HvXhciSlot {
+     int used;
+-    int port;         /* 1 = keyboard, 2 = tablet */
++    int port;         /* 1 = keyboard, 2 = tablet, 3 = touchscreen */
+     int configured;
+     uint8_t protocol; /* 0 = boot, 1 = report */
+     uint8_t idle;
+@@ -51,6 +52,9 @@ typedef struct HvXhci {
+     HvXhciSlot slots[HV_XHCI_SLOTS + 1];
+     int kbd_slot;
+     int tab_slot;
++    int touch_slot;
++    uint8_t touch_reports[HV_XHCI_REPORTS][16];
++    uint32_t touch_head, touch_tail;
+ 
+     pthread_mutex_t mu;
+     /* Port 1 keyboard reports (8 bytes each) */
+@@ -70,7 +74,9 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
+ void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
+ /* Any thread: Linux input key code down/up. */
+ void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down);
+-/* Any thread: USB HID Absolute Tablet event (x, y in 0..32767; buttons bit0=L, bit1=R, bit2=M; wheel -127..127). */
++/* Any thread: complete HID touchscreen input report, including report ID. */
++void hv_xhci_touch(HvXhci *x, const uint8_t frame[16]);
++/* Any thread: absolute tablet position, buttons and scroll wheel. */
+ void hv_xhci_tablet(HvXhci *x, int abs_x, int abs_y, uint8_t buttons, int8_t wheel);
+ /* CPU thread: hand waiting keyboard & tablet reports to the guest. */
+ void hv_xhci_poll(HvXhci *x);
+diff --git a/host/winvm.c b/host/winvm.c
+index 7d78519..38e2f69 100644
+--- a/host/winvm.c
++++ b/host/winvm.c
+@@ -394,6 +394,10 @@ void hv_winvm_key_linux(uint16_t code, int down) {
+     if (board.usb) hv_xhci_key_linux(board.usb, code, down);
+ }
+ 
++void hv_winvm_touch(const uint8_t frame[16]) {
++    hv_xhci_touch(board.usb, frame);
++}
++
+ void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel) {
+     if (!board.usb) return;
+     if (x_norm < 0.0) x_norm = 0.0;
+diff --git a/host/winvm.h b/host/winvm.h
+index 7f7f254..f76a8b6 100644
+--- a/host/winvm.h
++++ b/host/winvm.h
+@@ -46,6 +46,8 @@ void hv_winvm_key_hid(uint8_t usage, int down);
+ void hv_winvm_key_linux(uint16_t code, int down);
+ /* Normalized tablet pointer: x_norm, y_norm in [0.0, 1.0] mapped to 0..32767;
+  * buttons: bit0=Left, bit1=Right, bit2=Middle; wheel: -127..127. */
++void hv_winvm_touch(const uint8_t frame[16]);
++
+ void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel);
+ void hv_winvm_send_ctrl_alt_del(void);
+ void hv_winvm_usb_stats(int *kbd_ready, int *tab_ready, uint64_t *delivered);
+diff --git a/ios/OnDevice/App/Info.plist b/ios/OnDevice/App/Info.plist
+index d05f0df..befa0c9 100644
+--- a/ios/OnDevice/App/Info.plist
++++ b/ios/OnDevice/App/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++    <key>UIApplicationSupportsIndirectInputEvents</key>
++    <true/>
+ 	<key>BGTaskSchedulerPermittedIdentifiers</key>
+ 	<array>
+ 		<string>$(WINDOWSIOS_LOCAL_BUNDLE_ID).pairing</string>
+diff --git a/ios/OnDevice/App/LocalHomeView.swift b/ios/OnDevice/App/LocalHomeView.swift
+index 48f9098..bea2966 100644
+--- a/ios/OnDevice/App/LocalHomeView.swift
++++ b/ios/OnDevice/App/LocalHomeView.swift
+@@ -89,8 +89,7 @@ struct LocalHomeView: View {
+                     .foregroundStyle(.green)
+             } else if vm.needsLocalMachine {
+                 primaryButton("Download Windows", symbol: "arrow.down") {
+-                    if let url = vm.defaultLocalMachineURL { vm.downloadLocalMachine(from: url) }
+-                    else { showingDownloadLink = true }
++                    showingDownloadLink = true
+                 }
+                 Button {
+                     choose(.machine)
+@@ -267,7 +266,21 @@ struct LocalHomeView: View {
+     private var downloadSheet: some View {
+         NavigationStack {
+             Form {
+-                Section {
++                Section("Microsoft installer") {
++                    Button("Download Windows 11 Arm64 (English, 4.53 GB)") {
++                        showingDownloadLink = false
++                        vm.downloadLocalMachine(from: nil)
++                    }
++                    Text("Saves the installer to Files. Preparing a bootable VM from this installer requires an Apple Silicon Mac.")
++                    Link("Mac provisioning guide", destination: URL(string: "https://github.com/ibuhs/WindowsiOS/blob/main/docs/building.md#prepare-a-windows-vm")!)
++                }
++                Section("Prepared virtual machine") {
++                    if let url = vm.defaultLocalMachineURL {
++                        Button("Download configured VM") {
++                            showingDownloadLink = false
++                            vm.downloadLocalMachine(from: url)
++                        }
++                    }
+                     TextField("Windows download link", text: $downloadLink)
+                         .keyboardType(.URL)
+                         .textInputAutocapitalization(.never)
+diff --git a/ios/OnDevice/App/LocalMachineDownload.swift b/ios/OnDevice/App/LocalMachineDownload.swift
+index 36c79fe..923a71c 100644
+--- a/ios/OnDevice/App/LocalMachineDownload.swift
++++ b/ios/OnDevice/App/LocalMachineDownload.swift
+@@ -35,6 +35,23 @@ struct LocalMachineDownload {
+         return url
+     }
+ 
++    func downloadInstaller(update: @escaping @Sendable (Update) -> Void) async throws {
++        let file = File(url: "https://dl.delivery.mp.microsoft.com/filestreamingservice/files/37acc189-7f4f-4e07-976c-1cf0a099ec79/26100.4349.250607-1500.ge_release_svc_refresh_CLIENTCONSUMER_RET_A64FRE_en-us.esd",
++                        bytes: 4_527_171_158,
++                        sha256: "c01b6f474c772093159b63fb3a168d2666556b223d288f67efc37c4fbaeddd25")
++        let directory = URL.documentsDirectory.appendingPathComponent("Downloads", isDirectory: true)
++        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
++        let destination = directory.appendingPathComponent("Win11_24H2_ARM64_en-us.esd")
++        if FileManager.default.fileExists(atPath: destination.path) {
++            update(.verifying)
++            try Self.verify(destination, expected: file, name: destination.lastPathComponent)
++            return
++        }
++        try await download(from: URL(string: file.url)!, to: destination, file: file, progress: { bytes in
++            update(.downloading(Double(bytes) / Double(file.bytes), total: file.bytes))
++        }, update: update)
++    }
++
+     func stage(from url: URL, in directory: URL, update: @escaping @Sendable (Update) -> Void) async throws -> URL {
+         update(.preparing)
+         guard Self.webURL(url.absoluteString) != nil else {
+diff --git a/ios/OnDevice/App/LocalSetup.swift b/ios/OnDevice/App/LocalSetup.swift
+index 70658a2..54aab4c 100644
+--- a/ios/OnDevice/App/LocalSetup.swift
++++ b/ios/OnDevice/App/LocalSetup.swift
+@@ -181,7 +181,7 @@ extension VMViewModel {
+         }
+     }
+ 
+-    func downloadLocalMachine(from url: URL) {
++    func downloadLocalMachine(from url: URL?) {
+         guard needsLocalMachine else { return }
+         isImportingLocalMachine = true
+         localMachineStatus = "Reading Windows download information…"
+@@ -195,12 +195,18 @@ extension VMViewModel {
+                 isImportingLocalMachine = false
+             }
+             do {
+-                let staging = try await LocalMachineDownload().stage(from: url, in: Self.downloadStage) { [weak self] update in
+-                    guard let self else { return }
+-                    Task { @MainActor in self.updateLocalMachineDownload(update) }
++                let downloader = LocalMachineDownload()
++                let update: @Sendable (LocalMachineDownload.Update) -> Void = { [weak self] progress in
++                    Task { @MainActor in self?.updateLocalMachineDownload(progress) }
++                }
++                if let url {
++                    let staging = try await downloader.stage(from: url, in: Self.downloadStage, update: update)
++                    try Task.checkCancellation()
++                    try installLocalMachine(staging)
++                } else {
++                    try await downloader.downloadInstaller(update: update)
++                    localMachineStatus = "Installer saved to Windows iOS/Downloads in Files. Use the Mac provisioning guide to prepare the VM."
+                 }
+-                try Task.checkCancellation()
+-                try installLocalMachine(staging)
+             } catch {
+                 if Task.isCancelled {
+                     localMachineStatus = "Download canceled."
+diff --git a/ios/OnDevice/App/WindowsGuestView.swift b/ios/OnDevice/App/WindowsGuestView.swift
+index 7e0a738..bdb4112 100644
+--- a/ios/OnDevice/App/WindowsGuestView.swift
++++ b/ios/OnDevice/App/WindowsGuestView.swift
+@@ -222,6 +222,10 @@ struct WindowsGuestView: View {
+             Toggle("Trackpad on Display", isOn: $vm.trackpadMode)
+             Button("iOS Keyboard", systemImage: "keyboard") { vm.systemKeyboardVisible.toggle() }
+             Button("Ctrl Alt Del", systemImage: "keyboard") { WinIOSBridge.shared.sendCtrlAltDel() }
++            Button("Windows Display Settings", systemImage: "display") {
++                sendDisplayCommand("ms-settings:display")
++            }
++            .disabled(!vm.usbKeyboardReady || displayCommandTask != nil)
+             if virtualDisplay {
+                 Button("Install Display Driver", systemImage: "display", action: installDisplayDriver)
+                     .disabled(!vm.usbKeyboardReady || displayCommandTask != nil)
+diff --git a/ios/Sources/Info.plist b/ios/Sources/Info.plist
+index 422a78e..a23f10f 100644
+--- a/ios/Sources/Info.plist
++++ b/ios/Sources/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++    <key>UIApplicationSupportsIndirectInputEvents</key>
++    <true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+ 	<key>CFBundleDisplayName</key>
+diff --git a/ios/Sources/MetalDisplayView.swift b/ios/Sources/MetalDisplayView.swift
+index 982ec2c..0227150 100644
+--- a/ios/Sources/MetalDisplayView.swift
++++ b/ios/Sources/MetalDisplayView.swift
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ import Combine
++import GameController
+ import Metal
+ import QuartzCore
+ import SwiftUI
+@@ -7,7 +8,110 @@ import UIKit
+ 
+ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+     private let metalLayer = CAMetalLayer()
+-    var trackpadMode: Bool = false
++    var userTrackpadMode = false {
++        didSet { if userTrackpadMode != oldValue { releaseContacts() } }
++    }
++    private var hardwareMode = false
++    private var trackpadMode: Bool { userTrackpadMode || hardwareMode }
++    var wantsKeyboard = false { didSet { updateKeyboardFocus() } }
++    private var deviceObservers = Set<AnyCancellable>()
++    private var contacts: [UITouch: UInt8] = [:]
++    private var mouseButtons: UInt8 = 0
++    private var keysDown = Set<UInt8>()
++
++    private func updateKeyboardFocus() {
++        guard window != nil else { return }
++        if wantsKeyboard || GCKeyboard.coalesced != nil {
++            if !isFirstResponder { becomeFirstResponder() }
++        } else if isFirstResponder { resignFirstResponder() }
++    }
++
++    private func refreshDevices() {
++        let connected = GCKeyboard.coalesced != nil && !GCMouse.mice().isEmpty
++        guard connected != hardwareMode else {
++            if GCKeyboard.coalesced == nil { releaseHardwareInput() }
++            updateKeyboardFocus()
++            return
++        }
++        releaseContacts()
++        releaseGuestDrag()
++        releaseHardwareInput()
++        hardwareMode = connected
++        updateKeyboardFocus()
++    }
++
++    private func releaseHardwareInput() {
++        for key in keysDown { WinIOSBridge.shared.sendKeyHid(key, down: false) }
++        keysDown.removeAll()
++        if mouseButtons != 0 {
++            mouseButtons = 0
++            PointerController.shared.moveAbsolute(x: PointerController.shared.cursorX, y: PointerController.shared.cursorY)
++        }
++    }
++
++    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
++        if gestureRecognizer is UIHoverGestureRecognizer { return true }
++        if touch.type == .indirectPointer { return false }
++        return touch.type != .direct || trackpadMode || rightClickArmed
++    }
++
++    private func releaseContacts() {
++        if !contacts.isEmpty { sendContacts(ending: Set(contacts.keys)) }
++    }
++
++    private func sendContacts(ending: Set<UITouch> = []) {
++        // HID report 1: two packed finger records, scan time and contact count.
++        var bytes = [UInt8](repeating: 0, count: 16)
++        bytes[0] = 1
++        bytes[15] = UInt8(contacts.count)
++        for (index, contact) in contacts.sorted(by: { $0.value < $1.value }).enumerated() {
++            let offset = 1 + 6 * index
++            let (x, y) = normalizedPoint(for: contact.key.location(in: self))
++            bytes[offset] = ending.contains(contact.key) ? 0 : 1
++            bytes[offset + 1] = contact.value
++            for (axis, coordinate) in [x, y].enumerated() {
++                let value = UInt16((coordinate * 32767).rounded())
++                bytes[offset + 2 + axis * 2] = UInt8(truncatingIfNeeded: value)
++                bytes[offset + 3 + axis * 2] = UInt8(value >> 8)
++            }
++        }
++        let scan = UInt16(truncatingIfNeeded: UInt64(CACurrentMediaTime() * 10000))
++        bytes[13] = UInt8(truncatingIfNeeded: scan)
++        bytes[14] = UInt8(scan >> 8)
++        WinIOSBridge.shared.sendTouchFrame(Data(bytes))
++        for touch in ending { contacts.removeValue(forKey: touch) }
++    }
++
++    private func updateMouse(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool = false) {
++        guard let mouse = touches.first(where: { $0.type == .indirectPointer }) else { return }
++        let (x, y) = normalizedPoint(for: mouse.location(in: self))
++        mouseButtons = cancelled ? 0 : UInt8(truncatingIfNeeded: event?.buttonMask.rawValue ?? 0) & 7
++        PointerController.shared.moveAbsolute(x: x, y: y, extraButtons: mouseButtons)
++    }
++
++    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
++        updateMouse(touches, event: event)
++        guard !trackpadMode, !rightClickArmed else { return }
++        for touch in touches where touch.type == .direct && zoom.picture(in: fittedPicture).contains(touch.location(in: self)) {
++            if let id = (UInt8(0)...1).first(where: { !contacts.values.contains($0) }) { contacts[touch] = id }
++        }
++        if !contacts.isEmpty { sendContacts() }
++    }
++
++    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
++        updateMouse(touches, event: event)
++        if touches.contains(where: { contacts[$0] != nil }) { sendContacts() }
++    }
++
++    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
++        updateMouse(touches, event: event)
++        if touches.contains(where: { contacts[$0] != nil }) { sendContacts(ending: touches) }
++    }
++
++    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
++        updateMouse(touches, event: event, cancelled: true)
++        if touches.contains(where: { contacts[$0] != nil }) { sendContacts(ending: touches) }
++    }
+     var fillsDisplay = false {
+         didSet {
+             if fillsDisplay != oldValue {
+@@ -109,12 +213,21 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+             addGestureRecognizer(hover)
+         }
++        for recognizer in gestureRecognizers ?? [] { recognizer.delegate = self }
+     }
+ 
+     override func didMoveToWindow() {
+         super.didMoveToWindow()
+         updateDrawableScale()
++        deviceObservers.removeAll()
+         if window != nil {
++            for name: Notification.Name in [.GCKeyboardDidConnect, .GCKeyboardDidDisconnect,
++                                           .GCMouseDidConnect, .GCMouseDidDisconnect] {
++                NotificationCenter.default.publisher(for: name).receive(on: RunLoop.main)
++                    .sink { [weak self] _ in self?.refreshDevices() }.store(in: &deviceObservers)
++            }
++            refreshDevices()
++            updateKeyboardFocus()
+             WinIOSBridge.shared.bindMetalLayer(metalLayer)
+             pointerObservation = PointerController.shared.relativeMovements.sink { [weak self] point in
+                 guard let self, self.zoom.isMagnified, CACurrentMediaTime() - self.lastSurfaceTouch > 0.4 else { return }
+@@ -122,6 +235,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+                 self.applyZoom()
+             }
+         } else {
++            releaseContacts()
++            releaseHardwareInput()
+             pointerObservation = nil
+             releaseGuestDrag()
+             WinIOSBridge.shared.unbindMetalLayerIfCurrent(metalLayer)
+@@ -372,7 +487,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+ 
+     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+         let (nx, ny) = normalizedPoint(for: gr.location(in: self))
+-        PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: activeDragButtons)
++        PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: activeDragButtons | mouseButtons)
+     }
+ 
+     // MARK: - Software & Hardware Keyboard (USB HID Page 0x07)
+@@ -396,6 +511,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+             if let key = press.key {
+                 let code = key.keyCode.rawValue
+                 if code >= 0x04 && code <= 0xe7 {
++                    keysDown.insert(UInt8(code))
+                     WinIOSBridge.shared.sendKeyHid(UInt8(code), down: true)
+                     handled = true
+                 }
+@@ -410,6 +526,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+             if let key = press.key {
+                 let code = key.keyCode.rawValue
+                 if code >= 0x04 && code <= 0xe7 {
++                    keysDown.remove(UInt8(code))
+                     WinIOSBridge.shared.sendKeyHid(UInt8(code), down: false)
+                     handled = true
+                 }
+@@ -478,16 +595,12 @@ struct MetalDisplayView: UIViewRepresentable {
+     }
+ 
+     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
+-        uiView.trackpadMode = trackpadMode
++        uiView.userTrackpadMode = trackpadMode
+         uiView.fillsDisplay = fillsDisplay
+         uiView.framebufferSize = framebufferSize
+         uiView.zoomResetRequest = zoomResetRequest
+         uiView.rightClickArmed = rightClickArmed
+         uiView.onThreeFingerTap = onThreeFingerTap
+-        if keyboardVisible && !uiView.isFirstResponder {
+-            DispatchQueue.main.async { _ = uiView.becomeFirstResponder() }
+-        } else if !keyboardVisible && uiView.isFirstResponder {
+-            DispatchQueue.main.async { _ = uiView.resignFirstResponder() }
+-        }
++        uiView.wantsKeyboard = keyboardVisible
+     }
+ }
+diff --git a/ios/Sources/Native/winios_bridge.h b/ios/Sources/Native/winios_bridge.h
+index c88bd21..1ea85d2 100644
+--- a/ios/Sources/Native/winios_bridge.h
++++ b/ios/Sources/Native/winios_bridge.h
+@@ -44,6 +44,8 @@ typedef void (^WinIOSStateCallback)(void);
+ - (void)updateScreenSize:(CGSize)size scale:(CGFloat)scale;
+ - (void)updateHingeStatus:(NSInteger)status angleDegrees:(double)angleDegrees;
+ 
++- (void)sendTouchFrame:(NSData *)frame;
++
+ - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel;
+ - (void)sendKeyHid:(uint8_t)usage down:(BOOL)down;
+ - (void)tapKeyHid:(uint8_t)usage;
+diff --git a/ios/Sources/Native/winios_bridge.m b/ios/Sources/Native/winios_bridge.m
+index 2b77dcd..7478c99 100644
+--- a/ios/Sources/Native/winios_bridge.m
++++ b/ios/Sources/Native/winios_bridge.m
+@@ -654,6 +654,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
+     [self notifyChanged];
+ }
+ 
++- (void)sendTouchFrame:(NSData *)frame {
++    if (_vmRunning && frame.length == 16) hv_winvm_touch(frame.bytes);
++}
++
+ - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel {
+     if (!_vmRunning) return;
+     hv_winvm_tablet(x, y, buttons, wheel);
+-- 
+2.56.1
+
