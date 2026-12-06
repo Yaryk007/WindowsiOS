@@ -334,7 +334,8 @@ int winios_build_installer(const char *esd, const char *stage, const char *recip
     return 0;
 }
 
-int winios_installer_phase(const char *disk) {
+int winios_installer_phase(const char *disk, int *network_driver_failed) {
+    if (network_driver_failed) *network_driver_failed = 0;
     int fd = open(disk, O_RDONLY);
     if (fd < 0) return 0;
     int phase = 0;
@@ -364,7 +365,12 @@ int winios_installer_phase(const char *disk) {
             f_stat("0:/EFI/Microsoft/Boot/BCD", &status) == FR_OK && status.fsize > 0 &&
             f_stat("0:/WINIOS1.OK", &status) == FR_OK && status.fsize > 0) {
             phase = 1;
-            if (f_stat("0:/WINIOS2.OK", &status) == FR_OK && status.fsize > 0) phase = 2;
+            if (f_stat("0:/WINIOS2.OK", &status) == FR_OK && status.fsize > 0) {
+                phase = 2;
+                if (network_driver_failed) {
+                    *network_driver_failed = f_stat("0:/WINIOSNET.ERR", &status) == FR_OK && status.fsize > 0;
+                }
+            }
         }
         f_mount(NULL, "0:", 0);
         volume_fd = -1;

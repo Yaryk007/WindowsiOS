@@ -43,6 +43,7 @@ These features describe the source tree. The release notes list what ships in ea
 
 - **Set up and run Windows on the device.** Download and verify Microsoft’s Windows 11 Arm64 installer, build the virtual disk, and finish the first Windows sign-in on your iPhone or iPad.
 - **Pair on-device.** iOS and iPadOS 27 or later support pairing in Developer Mode. On version 26, import a pairing record for that device.
+- **Connect Windows to the internet.** Setup installs the Arm64 Ethernet driver and connects Windows through the iPhone or iPad’s network after first sign-in. Inside Windows, the connection appears as Ethernet.
 - **Manage Windows machines.** Create a separate test VM, duplicate an existing machine, and see how much storage each uses. Save a restore point or export a backup to Files. [Machines and backups](docs/building.md#machines-and-backups)
 - **Use Windows full-screen or in Laptop mode.** Automatic layout uses the half-open hinge in portrait on iPhone Duo. You can also select either layout manually from the session menu.
 - **Zoom into the desktop.** Pinch up to 4×, swipe to pan in direct-touch mode, and use two fingers to scroll inside Windows. **Reset Zoom** restores the starting view.

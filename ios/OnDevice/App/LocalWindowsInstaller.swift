@@ -11,10 +11,14 @@ private enum LocalWindowsInstaller {
         URL.documentsDirectory.appendingPathComponent("Machines/.install-\(machine)", isDirectory: true)
     }
 
-    static func phase(in folder: URL) -> Int {
+    static func status(in folder: URL) -> (phase: Int, networkDriverFailed: Bool) {
         let disk = folder.appendingPathComponent("windows11.img")
-        return Int(winios_installer_phase(disk.path))
+        var networkDriverFailed: CInt = 0
+        let phase = winios_installer_phase(disk.path, &networkDriverFailed)
+        return (Int(phase), networkDriverFailed != 0)
     }
+
+    static let networkDriverError = "Windows is installed. Its Ethernet driver needs attention. See C:\\Drivers\\netkvm_install.log in Windows."
 
     static func prepare(
         folder: URL, update: @escaping @Sendable (LocalMachineDownload.Update) -> Void,
@@ -28,7 +32,7 @@ private enum LocalWindowsInstaller {
               files.fileExists(atPath: recipe.appendingPathComponent("vars.fd").path) else {
             throw MachineDownloadError.message("This build is missing the Windows setup resources.")
         }
-        let phase = phase(in: folder)
+        let phase = status(in: folder).phase
         let existingMedia = folder.appendingPathComponent("installer.img")
         if phase > 0 {
             try? files.removeItem(at: existingMedia)
@@ -128,11 +132,13 @@ extension VMViewModel {
                     }
                 }
                 try Task.checkCancellation()
-                let phase = LocalWindowsInstaller.phase(in: staging)
+                let setup = LocalWindowsInstaller.status(in: staging)
+                let phase = setup.phase
                 if phase == 2 {
                     // A previous session finished OOBE before it could publish the machine.
                     UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
                     try installLocalMachine(staging)
+                    if setup.networkDriverFailed { localMachineStatus = LocalWindowsInstaller.networkDriverError }
                     isInstallingWindows = false
                     isImportingLocalMachine = false
                     return
@@ -142,13 +148,13 @@ extension VMViewModel {
                 var installationFailure: String?
                 let started = bridge.startInstallation(in: staging, attachInstaller: phase == 0) { [weak self] installerAttached in
                     guard let self else { return false }
-                    let finishedPhase = LocalWindowsInstaller.phase(in: staging)
-                    if installerAttached && finishedPhase == 1 {
+                    let setup = LocalWindowsInstaller.status(in: staging)
+                    if installerAttached && setup.phase == 1 {
                         try? FileManager.default.removeItem(at: staging.appendingPathComponent("installer.img"))
                         self.localMachineStatus = "Finishing Windows setup…"
                         return true
                     }
-                    guard !installerAttached && finishedPhase == 2 else {
+                    guard !installerAttached && setup.phase == 2 else {
                         installationFailure = installerAttached
                             ? "Windows PE stopped before applying Windows."
                             : "Windows stopped before completing the first sign-in."
@@ -156,7 +162,13 @@ extension VMViewModel {
                     }
                     do {
                         try self.installLocalMachine(staging, bootWhenReady: false)
+                        let networkEnabled = bridge.enableGuestNetworkAfterInstallation()
                         bridge.finishInstallation()
+                        if setup.networkDriverFailed {
+                            self.localMachineStatus = LocalWindowsInstaller.networkDriverError
+                        } else if !networkEnabled {
+                            self.localMachineStatus = "Windows is installed. Reopen Windows iOS to retry the guest’s internet connection."
+                        }
                         self.isInstallingWindows = false
                         self.isImportingLocalMachine = false
                         return true

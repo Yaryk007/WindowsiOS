@@ -514,6 +514,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     return handler ? handler(installerAttached) : NO;
 }
 
+- (BOOL)enableGuestNetworkAfterInstallation {
+    return _installShutdown && hv_winvm_enable_network() == 0;
+}
+
 - (void)finishInstallation {
     _installShutdown = nil;
     _installExit = nil;
@@ -578,7 +582,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .jit_rx = jit.rx_addr,
         .jit_rw = jit.rw_addr,
         .prealloc_ram = preallocRam,
-        .no_net = 0,
+        .no_net = _installShutdown != nil,
         .enable_sound = 1,
         .enable_virtual_display = virtualDisplay,
         .log = 0,

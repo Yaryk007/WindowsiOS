@@ -12,6 +12,6 @@ int winios_build_installer(const char *esd, const char *staging, const char *rec
                           char *error, size_t error_size);
 
 /* Inspect the Windows target's EFI partition after a guest shutdown. */
-int winios_installer_phase(const char *disk);
+int winios_installer_phase(const char *disk, int *network_driver_failed);
 
 #endif

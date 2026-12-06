@@ -216,10 +216,7 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
             share_on = 1;
         }
     }
-    if (board.net && !c->no_net) {
-        if (hv_net_attach(&m, board.net) == 0) net_on = 1;
-        else fprintf(stderr, "winvm: user-mode SLIRP networking unavailable\n");
-    }
+    if (board.net && !c->no_net) hv_winvm_enable_network();
     if (board.hda && c->enable_sound) hv_audio_attach_hda(board.hda);
     board.poll = board_poll;
 
@@ -228,6 +225,17 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     atomic_store_explicit(&display_fb, board.fb, memory_order_release);
     os_unfair_lock_unlock(&display_lock);
 
+    return 0;
+}
+
+int hv_winvm_enable_network(void) {
+    if (net_on) return 0;
+    if (!board.net || hv_net_attach(&m, board.net) != 0) {
+        fprintf(stderr, "winvm: user-mode SLIRP networking unavailable\n");
+        return -1;
+    }
+    hv_virtio_net_set_link(board.net, 1);
+    net_on = 1;
     return 0;
 }
 
@@ -335,6 +343,7 @@ int hv_winvm_run_cpu0(void) {
             }
             hv_gicv3_its_reset(board.its);
             if (board.gpu) hv_virtio_reset(board.gpu);
+            if (board.net) hv_virtio_reset(&board.net->vio);
             hv_pcie_reset(board.pcie);
             if (board.flash1) {
                 board.flash1->cmd = 0xff;
@@ -367,6 +376,7 @@ static void *cpu0_thread(void *unused) {
     join_secondaries();
     if (net_on) {
         hv_net_detach();
+        hv_virtio_net_set_link(board.net, 0);
         net_on = 0;
     }
     if (board.gpu) hv_virtio_reset(board.gpu);

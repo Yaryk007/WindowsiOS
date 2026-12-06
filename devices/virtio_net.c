@@ -55,10 +55,14 @@ HvVirtioNet *hv_virtio_net_create(HvMachine *m, HvPcie *bus, const uint8_t mac[6
     v->dev = n;
     v->notify = notify;
     memcpy(v->config, mac, 6);
-    uint16_t status = 1, pairs = 1; /* link up */
-    memcpy(v->config + 6, &status, 2);
+    uint16_t pairs = 1;
     memcpy(v->config + 8, &pairs, 2);
     v->config_len = 12;
     hv_pcie_attach(bus, &v->pci);
     return n;
+}
+
+/* Called before guest boot or while its CPUs are parked for a reboot. */
+void hv_virtio_net_set_link(HvVirtioNet *n, int up) {
+    n->vio.config[6] = up != 0;
 }

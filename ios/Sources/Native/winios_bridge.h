@@ -47,6 +47,7 @@ typedef void (^WinIOSInstallExit)(NSString *reason);
 - (BOOL)startInstallationIn:(NSURL *)directory attachInstaller:(BOOL)attachInstaller
                  onShutdown:(WinIOSInstallShutdown)onShutdown onExit:(WinIOSInstallExit)onExit
     NS_SWIFT_NAME(startInstallation(in:attachInstaller:onShutdown:onExit:));
+- (BOOL)enableGuestNetworkAfterInstallation;
 - (void)finishInstallation;
 - (void)bindMetalLayer:(nullable CAMetalLayer *)layer;
 - (void)unbindMetalLayerIfCurrent:(CAMetalLayer *)layer;

@@ -36,6 +36,8 @@ int hv_winvm_run_cpu0(void);
 void hv_winvm_stop(void);
 void hv_winvm_power_button(void);
 void hv_winvm_flush_disks(void);
+/* Attach NAT before boot or from a clean-shutdown callback. */
+int hv_winvm_enable_network(void);
 
 /* Display & screenshot hooks (any thread) */
 void hv_winvm_set_display_layer(void *ca_metal_layer);

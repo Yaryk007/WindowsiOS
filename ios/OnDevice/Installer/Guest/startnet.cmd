@@ -27,12 +27,16 @@ if not defined IMAGE goto failed
   echo assign letter=W
 ) > X:\partition.txt
 diskpart /s X:\partition.txt || goto failed
+echo Applying Windows 11 to the virtual disk...
 dism /Apply-Image /ImageFile:%IMAGE% /Index:1 /ApplyDir:W:\ || goto failed
 
 mkdir W:\Windows\Panther
 copy /y "%~dp0unattend_panther.xml" W:\Windows\Panther\unattend.xml || goto failed
 copy /y "%~dp0winios-finish.cmd" W:\Windows\System32\winios-finish.cmd || goto failed
 xcopy /e /i /y "%~dp0netkvm" W:\Drivers\netkvm || goto failed
+echo Staging the virtual Ethernet driver...
+dism /Image:W:\ /Add-Driver /Driver:W:\Drivers\netkvm\netkvm.inf /LogPath:W:\Drivers\netkvm_dism.log
+if errorlevel 1 echo Driver staging failed. Windows will retry after first sign-in.
 
 reg load HKLM\OFFSYS W:\Windows\System32\config\SYSTEM || goto failed
 reg add HKLM\OFFSYS\ControlSet001\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f
