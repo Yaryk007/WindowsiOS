@@ -106,6 +106,7 @@ final class VMViewModel: ObservableObject {
     private var startedLocalMachineID: String?
     private var startedLocalPerformanceProfile: LocalPerformanceProfile?
     var localMachineNeedsRelaunch: Bool {
+        if setupRequiresRelaunch { return true }
         guard let startedLocalMachineID else { return false }
         return startedLocalMachineID != selectedLocalMachineID ||
             startedLocalPerformanceProfile != LocalPerformanceProfile.current

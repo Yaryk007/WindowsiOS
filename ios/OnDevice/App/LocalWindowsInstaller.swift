@@ -94,7 +94,7 @@ private enum LocalWindowsInstaller {
 extension VMViewModel {
     func installWindowsOnDevice() {
         let bridge = WinIOSBridge.shared
-        guard needsLocalMachine, canManageLocalMachines, !setupRequiresRelaunch else { return }
+        guard needsLocalMachine, canManageLocalMachines, !localMachineNeedsRelaunch else { return }
         guard bridge.isJITLive else {
             localMachineStatus = "Enable JIT below to install Windows."
             return
@@ -122,9 +122,9 @@ extension VMViewModel {
                 }
                 try await LocalWindowsInstaller.prepare(folder: staging, update: update) { [weak self] in
                     Task { @MainActor in
-                        guard let self, localMachineDownloadTask != nil else { return }
-                        localMachineStatus = "Building Windows installation media…"
-                        localMachineDownloadProgress = nil
+                        guard let self, self.localMachineDownloadTask != nil else { return }
+                        self.localMachineStatus = "Building Windows installation media…"
+                        self.localMachineDownloadProgress = nil
                     }
                 }
                 try Task.checkCancellation()
@@ -139,34 +139,44 @@ extension VMViewModel {
                 }
 
                 localMachineStatus = phase == 0 ? "Installing Windows 11…" : "Finishing Windows setup…"
+                var installationFailure: String?
                 let started = bridge.startInstallation(in: staging, attachInstaller: phase == 0) { [weak self] installerAttached in
                     guard let self else { return false }
                     let finishedPhase = LocalWindowsInstaller.phase(in: staging)
                     if installerAttached && finishedPhase == 1 {
                         try? FileManager.default.removeItem(at: staging.appendingPathComponent("installer.img"))
-                        localMachineStatus = "Finishing Windows setup…"
+                        self.localMachineStatus = "Finishing Windows setup…"
                         return true
                     }
-                    guard !installerAttached && finishedPhase == 2 else { return false }
+                    guard !installerAttached && finishedPhase == 2 else {
+                        installationFailure = installerAttached
+                            ? "Windows PE stopped before applying Windows."
+                            : "Windows stopped before completing the first sign-in."
+                        return false
+                    }
                     do {
-                        try installLocalMachine(staging, bootWhenReady: false)
+                        try self.installLocalMachine(staging, bootWhenReady: false)
                         bridge.finishInstallation()
-                        isInstallingWindows = false
-                        isImportingLocalMachine = false
+                        self.isInstallingWindows = false
+                        self.isImportingLocalMachine = false
                         return true
                     } catch {
-                        localMachineStatus = error.localizedDescription
+                        installationFailure = error.localizedDescription
                         return false
                     }
                 } onExit: { [weak self] reason in
                     guard let self else { return }
-                    setupRequiresRelaunch = true
-                    isInstallingWindows = false
-                    isImportingLocalMachine = false
+                    self.setupRequiresRelaunch = true
+                    self.isInstallingWindows = false
+                    self.isImportingLocalMachine = false
                     UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
-                    localMachineStatus = "Windows setup stopped (\(reason)). Reopen Windows iOS and select Install Windows to retry."
+                    let message = installationFailure ?? "Windows setup stopped (\(reason))."
+                    self.localMachineStatus = "\(message) Reopen Windows iOS and select Install Windows to retry."
                 }
-                guard started else { throw MachineDownloadError.message(bridge.vmStatusText) }
+                guard started else {
+                    setupRequiresRelaunch = true
+                    throw MachineDownloadError.message(bridge.vmStatusText + " Reopen Windows iOS to retry setup.")
+                }
                 recordLocalBoot()
                 syncFromBridge()
             } catch {

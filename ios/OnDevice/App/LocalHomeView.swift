@@ -129,8 +129,11 @@ struct LocalHomeView: View {
                     .foregroundStyle(.green)
             } else if vm.needsLocalMachine {
                 primaryButton("Install Windows", symbol: "arrow.down.circle", action: vm.installWindowsOnDevice)
-                    .disabled(vm.setupRequiresRelaunch || !vm.canManageLocalMachines)
-                if !vm.isJITLive && !vm.setupRequiresRelaunch {
+                    .disabled(vm.localMachineNeedsRelaunch || !vm.canManageLocalMachines)
+                if vm.localMachineNeedsRelaunch && !vm.setupRequiresRelaunch {
+                    Text("Reopen Windows iOS to set up this machine.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if !vm.isJITLive && !vm.setupRequiresRelaunch {
                     Text("Enable JIT below to install Windows 11. Setup needs 28 GiB of free storage.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -333,7 +336,7 @@ struct LocalHomeView: View {
     private var downloadSheet: some View {
         NavigationStack {
             Form {
-                Section("Prepared virtual machine") {
+                Section {
                     if let url = vm.defaultLocalMachineURL {
                         Button("Download configured VM") {
                             showingDownloadLink = false
@@ -344,8 +347,10 @@ struct LocalHomeView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                } header: {
+                    Text("Prepared virtual machine")
                 } footer: {
-                    Text("Use the link to a prepared Windows machine.")
+                    Text("Enter the HTTPS link to a prepared VM manifest.")
                 }
             }
             .navigationTitle("Download Prepared VM")

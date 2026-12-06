@@ -103,7 +103,7 @@ For a prepared VM you have permission to distribute, put the three machine files
 python3 scripts/make_windows_machine_manifest.py work > work/windows11-machine.json
 ```
 
-Serve the JSON and the three files together. The JSON records filenames, byte counts, and SHA-256 checksums. Paste the manifest URL into **Download Windows**, or set `WINDOWSIOS_MACHINE_MANIFEST_URL` to that HTTPS URL when building the app. Keep the app open during transfer. It can reuse verified files on a retry.
+Serve the JSON and the three files together. The JSON records filenames, byte counts, and SHA-256 checksums. Paste the manifest URL into **Download Prepared VM**, or set `WINDOWSIOS_MACHINE_MANIFEST_URL` to that HTTPS URL when building the app. Keep the app open during transfer. It can reuse verified files on a retry.
 
 ## Change the Windows display resolution
 
