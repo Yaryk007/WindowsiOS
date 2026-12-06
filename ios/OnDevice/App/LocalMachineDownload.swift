@@ -35,12 +35,35 @@ struct LocalMachineDownload {
         return url
     }
 
+    func downloadInstaller(in directory: URL, update: @escaping @Sendable (Update) -> Void) async throws -> URL {
+        // Microsoft's retail ESD is pinned by size and digest. This is the only HTTP download.
+        let file = File(url: "http://dl.delivery.mp.microsoft.com/filestreamingservice/files/37acc189-7f4f-4e07-976c-1cf0a099ec79/26100.4349.250607-1500.ge_release_svc_refresh_CLIENTCONSUMER_RET_A64FRE_en-us.esd",
+                        bytes: 4_527_171_158,
+                        sha256: "c01b6f474c772093159b63fb3a168d2666556b223d288f67efc37c4fbaeddd25")
+        let url = URL(string: file.url)!
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("Win11_24H2_ARM64_en-us.esd")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            update(.verifying)
+            do {
+                try Self.verify(destination, expected: file, name: destination.lastPathComponent)
+                return destination
+            } catch is MachineDownloadError {
+                try FileManager.default.removeItem(at: destination)
+            }
+        }
+        try await download(from: url, to: destination, file: file, progress: { bytes in
+            update(.downloading(Double(bytes) / Double(file.bytes), total: file.bytes))
+        }, update: update, pinnedSource: url)
+        return destination
+    }
+
     func stage(from url: URL, in directory: URL, update: @escaping @Sendable (Update) -> Void) async throws -> URL {
         update(.preparing)
         guard Self.webURL(url.absoluteString) != nil else {
             throw MachineDownloadError.message("Enter an HTTPS link to a Windows machine manifest.")
         }
-        let session = URLSession(configuration: configuration, delegate: HTTPSOnly(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: DownloadSource(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (stream, response) = try await session.bytes(from: url)
         try Self.checkResponse(response)
@@ -115,7 +138,8 @@ struct LocalMachineDownload {
         to destination: URL,
         file: File,
         progress: @escaping @Sendable (Int64) -> Void,
-        update: @escaping @Sendable (Update) -> Void
+        update: @escaping @Sendable (Update) -> Void,
+        pinnedSource: URL? = nil
     ) async throws {
         let resumeFile = destination.appendingPathExtension("resume")
         let temporary = destination.appendingPathExtension("partial")
@@ -125,7 +149,7 @@ struct LocalMachineDownload {
 
         let resumeData = try? Data(contentsOf: resumeFile)
         if resumeData != nil { try files.removeItem(at: resumeFile) }
-        let transfer = FileTransfer(destination: temporary, expectedBytes: file.bytes, progress: progress)
+        let transfer = FileTransfer(destination: temporary, expectedBytes: file.bytes, progress: progress, pinnedSource: pinnedSource)
         do {
             try await transfer.fetch(from: url, resumeData: resumeData, configuration: configuration)
         } catch {
@@ -140,12 +164,17 @@ struct LocalMachineDownload {
         try FileManager.default.moveItem(at: temporary, to: destination)
     }
 
-    fileprivate static func checkResponse(_ response: URLResponse?) throws {
+    fileprivate static func checkResponse(_ response: URLResponse?, pinnedSource: URL? = nil) throws {
         guard let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode),
-              let url = response.url, webURL(url.absoluteString) != nil else {
+              let url = response.url, accepts(url, pinnedSource: pinnedSource) else {
             let code = (response as? HTTPURLResponse)?.statusCode
             throw MachineDownloadError.message(code.map { "The download server returned HTTP \($0)." } ?? "The download server did not respond.")
         }
+    }
+
+    fileprivate static func accepts(_ url: URL, pinnedSource: URL?) -> Bool {
+        guard let pinnedSource else { return webURL(url.absoluteString) != nil }
+        return url == pinnedSource
     }
 
     private static func verify(_ url: URL, expected: File, name: String) throws {
@@ -178,17 +207,23 @@ struct LocalMachineDownload {
     }
 }
 
-private class HTTPSOnly: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private class DownloadSource: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let pinnedSource: URL?
+
+    init(pinnedSource: URL? = nil) {
+        self.pinnedSource = pinnedSource
+    }
+
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let secure = request.url.flatMap { LocalMachineDownload.webURL($0.absoluteString) } != nil
+        let secure = request.url.map { LocalMachineDownload.accepts($0, pinnedSource: pinnedSource) } ?? false
         completionHandler(secure ? request : nil)
     }
 }
 
-private final class FileTransfer: HTTPSOnly, URLSessionDownloadDelegate, @unchecked Sendable {
+private final class FileTransfer: DownloadSource, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let expectedBytes: Int64
     private let progress: @Sendable (Int64) -> Void
@@ -200,10 +235,11 @@ private final class FileTransfer: HTTPSOnly, URLSessionDownloadDelegate, @unchec
     private var lastReported: Int64 = 0
     private var result: Result<Void, Error>?
 
-    init(destination: URL, expectedBytes: Int64, progress: @escaping @Sendable (Int64) -> Void) {
+    init(destination: URL, expectedBytes: Int64, progress: @escaping @Sendable (Int64) -> Void, pinnedSource: URL?) {
         self.destination = destination
         self.expectedBytes = expectedBytes
         self.progress = progress
+        super.init(pinnedSource: pinnedSource)
     }
 
     func fetch(from url: URL, resumeData: Data?, configuration: URLSessionConfiguration) async throws {
@@ -242,7 +278,7 @@ private final class FileTransfer: HTTPSOnly, URLSessionDownloadDelegate, @unchec
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard result == nil else { return }
         result = Result {
-            try LocalMachineDownload.checkResponse(downloadTask.response)
+            try LocalMachineDownload.checkResponse(downloadTask.response, pinnedSource: pinnedSource)
             try FileManager.default.moveItem(at: location, to: destination)
         }
     }

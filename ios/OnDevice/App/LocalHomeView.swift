@@ -118,7 +118,7 @@ struct LocalHomeView: View {
             if vm.isImportingLocalMachine {
                 activity(vm.localMachineStatus, progress: vm.localMachineDownloadProgress)
                 if let download = vm.localMachineDownloadTask {
-                    Button("Cancel Download", role: .cancel, action: download.cancel).buttonStyle(.plain)
+                    Button(vm.isInstallingWindows ? "Cancel Setup" : "Cancel Download", role: .cancel, action: download.cancel).buttonStyle(.plain)
                 }
             } else if vm.isUnpacking {
                 activity(vm.vmStatusText, progress: vm.unpackProgress)
@@ -128,18 +128,24 @@ struct LocalHomeView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.green)
             } else if vm.needsLocalMachine {
-                primaryButton("Download Windows", symbol: "arrow.down") {
-                    if let url = vm.defaultLocalMachineURL { vm.downloadLocalMachine(from: url) }
-                    else { showingDownloadLink = true }
+                primaryButton("Install Windows", symbol: "arrow.down.circle", action: vm.installWindowsOnDevice)
+                    .disabled(vm.setupRequiresRelaunch || !vm.canManageLocalMachines)
+                if !vm.isJITLive && !vm.setupRequiresRelaunch {
+                    Text("Enable JIT below to install Windows 11. Setup needs 28 GiB of free storage.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                Button {
-                    choose(.machine)
-                } label: {
-                    Label("Import Windows Folder", systemImage: "folder")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
+                HStack {
+                    Button { choose(.machine) } label: {
+                        Label("Import Windows Folder", systemImage: "folder")
+                    }
+                    Spacer()
+                    Button { showingDownloadLink = true } label: {
+                        Label("Download Prepared VM", systemImage: "link")
+                    }
                 }
+                .font(.subheadline.weight(.medium))
                 .buttonStyle(.plain)
+                .disabled(!vm.canManageLocalMachines)
             } else {
                 primaryButton("Start Windows", symbol: "play.fill", action: vm.startOrRetry)
                     .disabled(!vm.isJITLive || vm.localMachineNeedsRelaunch || vm.isWorkingOnLocalMachineLibrary)
@@ -327,7 +333,13 @@ struct LocalHomeView: View {
     private var downloadSheet: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("Prepared virtual machine") {
+                    if let url = vm.defaultLocalMachineURL {
+                        Button("Download configured VM") {
+                            showingDownloadLink = false
+                            vm.downloadLocalMachine(from: url)
+                        }
+                    }
                     TextField("Windows download link", text: $downloadLink)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -336,7 +348,7 @@ struct LocalHomeView: View {
                     Text("Use the link to a prepared Windows machine.")
                 }
             }
-            .navigationTitle("Download Windows")
+            .navigationTitle("Download Prepared VM")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

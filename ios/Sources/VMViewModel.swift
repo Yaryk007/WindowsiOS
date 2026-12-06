@@ -112,6 +112,9 @@ final class VMViewModel: ObservableObject {
     }
     @Published var localSetupStatus = ""
     @Published var localMachineStatus = ""
+    @Published var isInstallingWindows = false
+    @Published var setupRequiresRelaunch = false
+    @Published var arrowKeyMouse = false
     @Published var isImportingLocalMachine = false
     @Published var localMachineDownloadProgress: Double?
     @Published var localMachineDownloadTask: Task<Void, Never>?
@@ -347,7 +350,7 @@ final class VMViewModel: ObservableObject {
         localMachineStatus = ""
     }
 
-    private func recordLocalBoot() {
+    func recordLocalBoot() {
         startedLocalMachineID = selectedLocalMachineID
         startedLocalPerformanceProfile = LocalPerformanceProfile.current
     }

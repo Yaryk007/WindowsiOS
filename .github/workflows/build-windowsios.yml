@@ -1,28 +1,25 @@
-name: Build WindowsiOS Native Touch IPA
+name: Build WindowsiOS IPA
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'patches/WindowsiOS-native-touch.patch'
+      - 'core/**'
+      - 'devices/**'
+      - 'host/**'
+      - 'ios/**'
+      - 'scripts/build_*.sh'
+      - 'Makefile'
+      - '.github/workflows/build-windowsios.yml'
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Apply native touch patch
-        run: |
-          test -f patches/WindowsiOS-native-touch.patch
-          if git apply --reverse --check patches/WindowsiOS-native-touch.patch; then
-            echo "Patch already applied"
-          else
-            git apply --check patches/WindowsiOS-native-touch.patch
-            git apply patches/WindowsiOS-native-touch.patch
-          fi
       - name: Install tools
-        run: brew install xcodegen meson ninja pkgconf libslirp python
+        run: brew install xcodegen meson ninja pkgconf libslirp python sevenzip
       - name: Build native dependencies
         run: |
           bash scripts/build_ios_deps.sh
@@ -31,7 +28,7 @@ jobs:
         run: bash scripts/build_windowsios_local.sh sidestore
       - uses: actions/upload-artifact@v4
         with:
-          name: WindowsiOS-native-touch
+          name: WindowsiOS-SideStore
           path: build/Windows-iOS-*-SideStore.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

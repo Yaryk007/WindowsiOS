@@ -23,6 +23,8 @@ static WinIOSBridge *s_shared_bridge = nil;
     BOOL _unpacking;
     double _unpackProgress;
     NSString *_vmStatus;
+    WinIOSInstallShutdown _installShutdown;
+    WinIOSInstallExit _installExit;
     dispatch_queue_t _diagQueue;
     dispatch_source_t _diagTimer;
     CFAbsoluteTime _bootStartTime;
@@ -45,6 +47,8 @@ static WinIOSBridge *s_shared_bridge = nil;
     NSInteger _hingeStatus;
     double _hingeAngleDegrees;
 }
+- (BOOL)handleInstallShutdown:(BOOL)installerAttached;
+- (void)startConfiguredVMInDirectory:(NSString *)dir installer:(nullable NSString *)installer;
 - (void)handleVMExitWithReason:(NSString *)reason;
 - (void)updateUnpackProgress:(double)frac;
 - (void)startDiagTimer;
@@ -52,6 +56,14 @@ static WinIOSBridge *s_shared_bridge = nil;
 - (void)sendGamepadState:(nullable GCExtendedGamepad *)gamepad;
 - (void)onGameControllersChanged:(nullable NSNotification *)note;
 @end
+
+static int install_shutdown_trampoline(int installer_attached) {
+    __block BOOL reboot;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        reboot = [s_shared_bridge handleInstallShutdown:installer_attached != 0];
+    });
+    return reboot;
+}
 
 static void vm_exit_trampoline(int reason) {
     NSString *r = [NSString stringWithUTF8String:hv_winvm_reason_name(reason)];
@@ -471,7 +483,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
                     rename(tmpDst.fileSystemRepresentation, dst.fileSystemRepresentation);
                     unlink(src.fileSystemRepresentation);
                     self->_unpackProgress = 1.0;
-                    [self startConfiguredVMInDirectory:dir];
+                    [self startConfiguredVMInDirectory:dir installer:nil];
                 } else {
                     unlink(tmpDst.fileSystemRepresentation);
                     self->_vmStatus = @"Error: failed to unpack windows11.hvsparse";
@@ -483,10 +495,31 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         return;
     }
 
-    [self startConfiguredVMInDirectory:dir];
+    [self startConfiguredVMInDirectory:dir installer:nil];
 }
 
-- (void)startConfiguredVMInDirectory:(NSString *)dir {
+- (BOOL)startInstallationIn:(NSURL *)directory attachInstaller:(BOOL)attachInstaller
+                 onShutdown:(WinIOSInstallShutdown)onShutdown onExit:(WinIOSInstallExit)onExit {
+    if (_vmRunning || _unpacking || !self.isJITLive) return NO;
+    _installShutdown = [onShutdown copy];
+    _installExit = [onExit copy];
+    NSString *media = attachInstaller ? [directory.path stringByAppendingPathComponent:@"installer.img"] : nil;
+    [self startConfiguredVMInDirectory:directory.path installer:media];
+    if (!_vmRunning) [self finishInstallation];
+    return _vmRunning;
+}
+
+- (BOOL)handleInstallShutdown:(BOOL)installerAttached {
+    WinIOSInstallShutdown handler = _installShutdown;
+    return handler ? handler(installerAttached) : NO;
+}
+
+- (void)finishInstallation {
+    _installShutdown = nil;
+    _installExit = nil;
+}
+
+- (void)startConfiguredVMInDirectory:(NSString *)dir installer:(nullable NSString *)installer {
     if (_vmRunning) return;
     [self configureAudioSessionAndMicPermission];
 
@@ -536,7 +569,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
         .disk0 = diskPath.fileSystemRepresentation,
-        .disk1 = NULL,
+        .disk1 = installer.fileSystemRepresentation,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -550,6 +583,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .enable_virtual_display = virtualDisplay,
         .log = 0,
         .stats_interval = 0,
+        .restart_after_shutdown = _installShutdown ? install_shutdown_trampoline : NULL,
     };
 
     char err[256] = {0};
@@ -727,6 +761,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     [self stopDiagTimer];
     [[UIApplication sharedApplication] setIdleTimerDisabled:NO];
     _vmStatus = [NSString stringWithFormat:@"Stopped (%@)", reason];
+    WinIOSInstallExit handler = _installExit;
+    [self finishInstallation];
+    if (handler) handler(reason);
     dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
     [self notifyChanged];
 }
@@ -828,6 +865,10 @@ static float stick_scale(float x, float y, float deadZone) {
         }
     }
     hv_winvm_gamepad(&state);
+}
+
+- (void)sendTouchFrame:(NSData *)frame {
+    if (_vmRunning && frame.length == 16) hv_winvm_touch(frame.bytes);
 }
 
 - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel {

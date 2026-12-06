@@ -11,7 +11,9 @@ final class PointerController {
 
     var cursorX: Double = 0.5
     var cursorY: Double = 0.5
-    private(set) var heldButtons: UInt8 = 0
+    private var trackpadButtons: UInt8 = 0
+    private var keyboardButtons: UInt8 = 0
+    private var heldButtons: UInt8 { trackpadButtons | keyboardButtons }
     private let relativeMovement = PassthroughSubject<CGPoint, Never>()
     var relativeMovements: AnyPublisher<CGPoint, Never> { relativeMovement.eraseToAnyPublisher() }
 
@@ -43,11 +45,16 @@ final class PointerController {
 
     func setHeldButton(_ mask: UInt8, down: Bool) {
         if down {
-            heldButtons |= mask
+            trackpadButtons |= mask
         } else {
-            heldButtons &= ~mask
+            trackpadButtons &= ~mask
         }
         WinIOSBridge.shared.sendTabletNormalizedX(cursorX, y: cursorY, buttons: heldButtons, wheel: 0)
+    }
+
+    func setKeyboardButtons(_ buttons: UInt8, extraButtons: UInt8) {
+        keyboardButtons = buttons
+        moveAbsolute(x: cursorX, y: cursorY, extraButtons: extraButtons)
     }
 
     func scroll(steps: Int8) {

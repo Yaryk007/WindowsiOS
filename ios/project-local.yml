@@ -15,6 +15,11 @@ targets:
       - path: OnDevice/App
         excludes: [Info.plist, "*.entitlements"]
       - path: OnDevice/JITService.swift
+      - path: OnDevice/Installer
+        excludes: [Guest]
+      - path: deps/WindowsInstaller
+        type: folder
+        buildPhase: resources
     info:
       path: OnDevice/App/Info.plist
       properties:
@@ -31,6 +36,11 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: Windows iOS VPN Return
             CFBundleURLSchemes: [windowsioslocal]
+        UIApplicationSupportsIndirectInputEvents: true
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            dl.delivery.mp.microsoft.com:
+              NSExceptionAllowsInsecureHTTPLoads: true
         NSLocalNetworkUsageDescription: Windows iOS uses the on-device developer connection to enable JIT.
         NSBonjourServices: [_remotepairing._tcp, _remotepairing-pairable-host._tcp]
         BGTaskSchedulerPermittedIdentifiers: [$(WINDOWSIOS_LOCAL_BUNDLE_ID).pairing]
@@ -51,7 +61,9 @@ targets:
         EX_ENABLE_EXTENSION_POINT_GENERATION: YES
         SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/deps/idevice
         LIBRARY_SEARCH_PATHS: [$(PROJECT_DIR)/deps/idevice]
-        OTHER_LDFLAGS: ["-Wl,-hidden-lidevice_ffi"]
+        GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "WINDOWSIOS_ON_DEVICE=1"]
+        HEADER_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/deps/include/fatfs"]
+        OTHER_LDFLAGS: ["-Wl,-hidden-lidevice_ffi", "-lwim", "-lfatfs", "-lz"]
     dependencies:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework

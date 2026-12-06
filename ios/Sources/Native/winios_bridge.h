@@ -7,6 +7,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^WinIOSStateCallback)(void);
 
+typedef BOOL (^WinIOSInstallShutdown)(BOOL installerAttached);
+typedef void (^WinIOSInstallExit)(NSString *reason);
+
 @interface WinIOSBridge : NSObject
 
 @property (class, nonatomic, readonly) WinIOSBridge *shared;
@@ -41,6 +44,10 @@ typedef void (^WinIOSStateCallback)(void);
 - (void)configureControllerButtons:(NSArray<NSNumber *> *)buttons deadZone:(double)deadZone;
 - (BOOL)needsSparseUnpack;
 - (void)prepareAndStartWithLayer:(nullable CAMetalLayer *)layer;
+- (BOOL)startInstallationIn:(NSURL *)directory attachInstaller:(BOOL)attachInstaller
+                 onShutdown:(WinIOSInstallShutdown)onShutdown onExit:(WinIOSInstallExit)onExit
+    NS_SWIFT_NAME(startInstallation(in:attachInstaller:onShutdown:onExit:));
+- (void)finishInstallation;
 - (void)bindMetalLayer:(nullable CAMetalLayer *)layer;
 - (void)unbindMetalLayerIfCurrent:(CAMetalLayer *)layer;
 @property (nonatomic, readonly) BOOL hasExternalDisplay;
@@ -50,6 +57,8 @@ typedef void (^WinIOSStateCallback)(void);
 
 - (void)updateScreenSize:(CGSize)size scale:(CGFloat)scale;
 - (void)updateHingeStatus:(NSInteger)status angleDegrees:(double)angleDegrees;
+
+- (void)sendTouchFrame:(NSData *)frame;
 
 - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel;
 - (void)sendKeyHid:(uint8_t)usage down:(BOOL)down;

@@ -65,7 +65,7 @@ typedef struct HvGpu {
     size_t allocated;
     uint32_t scanout_id;
     GpuRect scanout;
-    uint8_t edid[128];
+    uint8_t edid[256];
 } HvGpu;
 
 _Static_assert(sizeof(GpuHeader) == 24, "VirtIO GPU control header");
@@ -90,7 +90,7 @@ static void detailed_timing(uint8_t *d, uint32_t w, uint32_t h) {
     d[17] = 0x1a;
 }
 
-static void make_edid(uint8_t edid[128]) {
+static void make_edid(uint8_t edid[256]) {
     const uint8_t magic[] = {0, 255, 255, 255, 255, 255, 255, 0};
     memcpy(edid, magic, sizeof magic);
     edid[8] = 0x5d; /* Vendor code WIN */
@@ -117,9 +117,21 @@ static void make_edid(uint8_t edid[128]) {
     detailed_timing(edid + 72, 2048, 1536);
     detailed_timing(edid + 90, 2732, 2048);
     detailed_timing(edid + 108, HV_DISPLAY_MAX_WIDTH, HV_DISPLAY_MAX_HEIGHT);
-    uint8_t sum = 0;
-    for (size_t i = 0; i < 127; i++) sum += edid[i];
-    edid[127] = (uint8_t)-sum;
+    edid[126] = 1;
+    /* CTA extension with portrait and widescreen timings for touch displays. */
+    uint8_t *cta = edid + 128;
+    cta[0] = 2;
+    cta[1] = 3;
+    cta[2] = 4;
+    detailed_timing(cta + 4, 900, 1600);
+    detailed_timing(cta + 22, 1080, 1920);
+    detailed_timing(cta + 40, 1600, 900);
+    detailed_timing(cta + 58, 1920, 1080);
+    for (size_t offset = 0; offset < 256; offset += 128) {
+        uint8_t sum = 0;
+        for (size_t i = 0; i < 127; i++) sum += edid[offset + i];
+        edid[offset + 127] = (uint8_t)-sum;
+    }
 }
 
 static GpuResource *find_resource(HvGpu *gpu, uint32_t id) {

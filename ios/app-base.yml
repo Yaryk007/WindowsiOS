@@ -28,6 +28,7 @@ targetTemplates:
       properties:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIStatusBarHidden: true

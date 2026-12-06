@@ -36,6 +36,8 @@ if [[ ! -f build/ios/libwinvm.a || ! -f ios/deps/lib/libslirp.a ]]; then
     exit 1
 fi
 
+bash scripts/build_windows_installer_deps.sh
+
 mkdir -p build ios/deps
 staging="$(mktemp -d "$repo_root/build/local-ipa.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
@@ -104,7 +106,7 @@ cp LICENSE THIRD_PARTY_NOTICES.md "$notices/"
 cp -R docs/licenses "$notices/docs/"
 if revision="$(git rev-parse HEAD 2>/dev/null)"; then
     {
-        printf 'Source repository: https://github.com/ibuhs/WindowsiOS\n'
+        printf 'Source repository: https://github.com/Yaryk007/WindowsiOS\n'
         printf 'Base revision: %s\n' "$revision"
         if ! git diff --quiet HEAD --; then
             printf 'This build includes local source changes.\n'

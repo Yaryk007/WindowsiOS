@@ -10,9 +10,10 @@
    - Port 1: USB HID Boot Keyboard
    - Port 2: USB HID Absolute Tablet (0..32767 X/Y, L/R/M buttons, scroll wheel)
    - Port 3: USB HID Gamepad, connected when the host has a controller
+   - Port 4: USB HID two-contact touchscreen
    Zero guest drivers required in EDK2 UEFI or Windows 11 ARM64. */
 #define HV_XHCI_SLOTS 8
-#define HV_XHCI_PORTS 3
+#define HV_XHCI_PORTS 4
 #define HV_XHCI_INTRS 4
 #define HV_XHCI_EPS 32 /* device context index 1..31 */
 #define HV_XHCI_REPORTS 256
@@ -33,7 +34,7 @@ typedef struct HvXhciRing {
 
 typedef struct HvXhciSlot {
     int used;
-    int port;         /* 1 = keyboard, 2 = tablet, 3 = gamepad */
+    int port;         /* 1 = keyboard, 2 = tablet, 3 = gamepad, 4 = touchscreen */
     int configured;
     uint8_t protocol; /* 0 = boot, 1 = report */
     uint8_t idle;
@@ -63,6 +64,10 @@ typedef struct HvXhci {
     int kbd_slot;
     int tab_slot;
     int gamepad_slot;
+    int touch_slot;
+    uint8_t touch_reports[HV_XHCI_REPORTS][16];
+    uint32_t touch_head, touch_tail;
+    _Atomic int touch_pending;
 
     pthread_mutex_t mu;
     /* Port 1 keyboard reports (8 bytes each) */
@@ -87,7 +92,9 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 /* Any thread: Linux input key code down/up. */
 void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down);
-/* Any thread: USB HID Absolute Tablet event (x, y in 0..32767; buttons bit0=L, bit1=R, bit2=M; wheel -127..127). */
+/* Any thread: complete HID touchscreen input report, including report ID. */
+void hv_xhci_touch(HvXhci *x, const uint8_t frame[16]);
+/* Any thread: absolute tablet position, buttons and scroll wheel. */
 void hv_xhci_tablet(HvXhci *x, int abs_x, int abs_y, uint8_t buttons, int8_t wheel);
 /* Any thread: update the gamepad, or unplug it by passing NULL. */
 void hv_xhci_gamepad(HvXhci *x, const HvGamepadState *state);

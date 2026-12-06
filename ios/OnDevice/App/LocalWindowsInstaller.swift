@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+import UIKit
+
+private enum LocalWindowsInstaller {
+    static var cache: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("WindowsInstaller", isDirectory: true)
+    }
+
+    static func folder(for machine: String) -> URL {
+        URL.documentsDirectory.appendingPathComponent("Machines/.install-\(machine)", isDirectory: true)
+    }
+
+    static func phase(in folder: URL) -> Int {
+        let disk = folder.appendingPathComponent("windows11.img")
+        return Int(winios_installer_phase(disk.path))
+    }
+
+    static func prepare(
+        folder: URL, update: @escaping @Sendable (LocalMachineDownload.Update) -> Void,
+        preparingMedia: @escaping @Sendable () -> Void
+    ) async throws {
+        let files = FileManager.default
+        let staging = folder.appendingPathExtension("preparing")
+        try files.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let recipe = Bundle.main.resourceURL?.appendingPathComponent("WindowsInstaller", isDirectory: true),
+              files.fileExists(atPath: recipe.appendingPathComponent("code.fd").path),
+              files.fileExists(atPath: recipe.appendingPathComponent("vars.fd").path) else {
+            throw MachineDownloadError.message("This build is missing the Windows setup resources.")
+        }
+        let phase = phase(in: folder)
+        let existingMedia = folder.appendingPathComponent("installer.img")
+        if phase > 0 {
+            try? files.removeItem(at: existingMedia)
+            return
+        }
+        if files.fileExists(atPath: existingMedia.path) {
+            preparingMedia()
+            // Start WinPE with a blank target and firmware if setup stopped before laying down Windows.
+            let vars = folder.appendingPathComponent("vars.fd")
+            let disk = folder.appendingPathComponent("windows11.img")
+            if files.fileExists(atPath: vars.path) { try files.removeItem(at: vars) }
+            try files.copyItem(at: recipe.appendingPathComponent("vars.fd"), to: vars)
+            if files.fileExists(atPath: disk.path) { try files.removeItem(at: disk) }
+            try Data().write(to: disk)
+            let handle = try FileHandle(forWritingTo: disk)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 32 << 30)
+            return
+        }
+        let requiredBytes: Int64 = 28 << 30
+        let capacity = try folder.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        if let available = capacity.volumeAvailableCapacityForImportantUsage, available < requiredBytes {
+            throw MachineDownloadError.message("Free at least 28 GiB to set up Windows.")
+        }
+        if files.fileExists(atPath: staging.path) { try files.removeItem(at: staging) }
+        if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        try files.createDirectory(at: cache, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: staging) }
+
+        let esd = try await LocalMachineDownload().downloadInstaller(in: cache, update: update)
+        try Task.checkCancellation()
+        preparingMedia()
+        let result = Task.detached(priority: .userInitiated) {
+            let errorCapacity = 256
+            var error = [CChar](repeating: 0, count: errorCapacity)
+            let rc = winios_build_installer(esd.path, staging.path, recipe.path, { _ in
+                withUnsafeCurrentTask { $0?.isCancelled == true ? 1 : 0 }
+            }, nil, &error, errorCapacity)
+            try Task.checkCancellation()
+            guard rc == 0 else {
+                throw MachineDownloadError.message(String(cString: error))
+            }
+            let files = FileManager.default
+            try files.removeItem(at: staging.appendingPathComponent("boot-files"))
+            try files.removeItem(at: staging.appendingPathComponent("install.wim"))
+            for name in ["code.fd", "vars.fd"] {
+                try files.copyItem(at: recipe.appendingPathComponent(name), to: staging.appendingPathComponent(name))
+            }
+        }
+        try await withTaskCancellationHandler {
+            try await result.value
+        } onCancel: {
+            result.cancel()
+        }
+        try Task.checkCancellation()
+        try files.moveItem(at: staging, to: folder)
+        try? files.removeItem(at: esd)
+    }
+}
+
+extension VMViewModel {
+    func installWindowsOnDevice() {
+        let bridge = WinIOSBridge.shared
+        guard needsLocalMachine, canManageLocalMachines, !setupRequiresRelaunch else { return }
+        guard bridge.isJITLive else {
+            localMachineStatus = "Enable JIT below to install Windows."
+            return
+        }
+
+        let staging = LocalWindowsInstaller.folder(for: selectedLocalMachineID)
+        let wasIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+        isInstallingWindows = true
+        isImportingLocalMachine = true
+        localMachineStatus = "Preparing Windows setup…"
+        localMachineDownloadTask = Task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                localMachineDownloadTask = nil
+                localMachineDownloadProgress = nil
+                if !bridge.isVMRunning {
+                    isInstallingWindows = false
+                    isImportingLocalMachine = false
+                    UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
+                }
+            }
+            do {
+                let update: @Sendable (LocalMachineDownload.Update) -> Void = { [weak self] update in
+                    Task { @MainActor in self?.updateLocalMachineDownload(update) }
+                }
+                try await LocalWindowsInstaller.prepare(folder: staging, update: update) { [weak self] in
+                    Task { @MainActor in
+                        guard let self, localMachineDownloadTask != nil else { return }
+                        localMachineStatus = "Building Windows installation media…"
+                        localMachineDownloadProgress = nil
+                    }
+                }
+                try Task.checkCancellation()
+                let phase = LocalWindowsInstaller.phase(in: staging)
+                if phase == 2 {
+                    // A previous session finished OOBE before it could publish the machine.
+                    UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
+                    try installLocalMachine(staging)
+                    isInstallingWindows = false
+                    isImportingLocalMachine = false
+                    return
+                }
+
+                localMachineStatus = phase == 0 ? "Installing Windows 11…" : "Finishing Windows setup…"
+                let started = bridge.startInstallation(in: staging, attachInstaller: phase == 0) { [weak self] installerAttached in
+                    guard let self else { return false }
+                    let finishedPhase = LocalWindowsInstaller.phase(in: staging)
+                    if installerAttached && finishedPhase == 1 {
+                        try? FileManager.default.removeItem(at: staging.appendingPathComponent("installer.img"))
+                        localMachineStatus = "Finishing Windows setup…"
+                        return true
+                    }
+                    guard !installerAttached && finishedPhase == 2 else { return false }
+                    do {
+                        try installLocalMachine(staging, bootWhenReady: false)
+                        bridge.finishInstallation()
+                        isInstallingWindows = false
+                        isImportingLocalMachine = false
+                        return true
+                    } catch {
+                        localMachineStatus = error.localizedDescription
+                        return false
+                    }
+                } onExit: { [weak self] reason in
+                    guard let self else { return }
+                    setupRequiresRelaunch = true
+                    isInstallingWindows = false
+                    isImportingLocalMachine = false
+                    UIApplication.shared.isIdleTimerDisabled = wasIdleTimerDisabled
+                    localMachineStatus = "Windows setup stopped (\(reason)). Reopen Windows iOS and select Install Windows to retry."
+                }
+                guard started else { throw MachineDownloadError.message(bridge.vmStatusText) }
+                recordLocalBoot()
+                syncFromBridge()
+            } catch {
+                localMachineStatus = Task.isCancelled ? "Windows setup canceled." : error.localizedDescription
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Combine
+import GameController
 import Metal
 import QuartzCore
 import SwiftUI
@@ -7,7 +8,120 @@ import UIKit
 
 final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private let metalLayer = CAMetalLayer()
-    var trackpadMode: Bool = false
+    var userTrackpadMode = false {
+        didSet { if userTrackpadMode != oldValue { releaseContacts() } }
+    }
+    private var hardwareMode = false
+    private var trackpadMode: Bool { userTrackpadMode || hardwareMode }
+    var wantsKeyboard = false { didSet { updateKeyboardFocus() } }
+    private var deviceObservers = Set<AnyCancellable>()
+    private var contacts: [UITouch: UInt8] = [:]
+    private var mouseButtons: UInt8 = 0
+    private var hardwareKeys = HardwareKeyboardMouse()
+    private var pointerTask: Task<Void, Never>?
+    private var keyboardButtons: UInt8 = 0
+    var onArrowKeyMouseChanged: ((Bool) -> Void)?
+    var arrowKeyMouseEnabled: Bool {
+        get { hardwareKeys.isEnabled }
+        set {
+            guard newValue != hardwareKeys.isEnabled else { return }
+            hardwareKeys.isEnabled = newValue
+            updateKeyboardPointer()
+        }
+    }
+
+    private func updateKeyboardFocus() {
+        guard window != nil else { return }
+        if wantsKeyboard || GCKeyboard.coalesced != nil {
+            if !isFirstResponder { becomeFirstResponder() }
+        } else if isFirstResponder { resignFirstResponder() }
+    }
+
+    private func refreshDevices() {
+        let connected = GCKeyboard.coalesced != nil && !GCMouse.mice().isEmpty
+        guard connected != hardwareMode else {
+            if GCKeyboard.coalesced == nil { releaseHardwareInput() }
+            updateKeyboardFocus()
+            return
+        }
+        releaseContacts()
+        releaseGuestDrag()
+        releaseHardwareInput()
+        hardwareMode = connected
+        updateKeyboardFocus()
+    }
+
+    private func releaseHardwareInput() {
+        performKeyboardActions(hardwareKeys.releaseAll())
+        if mouseButtons != 0 {
+            mouseButtons = 0
+            PointerController.shared.moveAbsolute(x: PointerController.shared.cursorX, y: PointerController.shared.cursorY)
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer is UIHoverGestureRecognizer { return true }
+        if touch.type == .indirectPointer { return false }
+        return touch.type != .direct || trackpadMode || rightClickArmed
+    }
+
+    private func releaseContacts() {
+        if !contacts.isEmpty { sendContacts(ending: Set(contacts.keys)) }
+    }
+
+    private func sendContacts(ending: Set<UITouch> = []) {
+        // HID report 1: two packed finger records, scan time and contact count.
+        var bytes = [UInt8](repeating: 0, count: 16)
+        bytes[0] = 1
+        bytes[15] = UInt8(contacts.count)
+        for (index, contact) in contacts.sorted(by: { $0.value < $1.value }).enumerated() {
+            let offset = 1 + 6 * index
+            let (x, y) = normalizedPoint(for: contact.key.location(in: self))
+            bytes[offset] = ending.contains(contact.key) ? 0 : 1
+            bytes[offset + 1] = contact.value
+            for (axis, coordinate) in [x, y].enumerated() {
+                let value = UInt16((coordinate * 32767).rounded())
+                bytes[offset + 2 + axis * 2] = UInt8(truncatingIfNeeded: value)
+                bytes[offset + 3 + axis * 2] = UInt8(value >> 8)
+            }
+        }
+        let scan = UInt16(truncatingIfNeeded: UInt64(CACurrentMediaTime() * 10000))
+        bytes[13] = UInt8(truncatingIfNeeded: scan)
+        bytes[14] = UInt8(scan >> 8)
+        WinIOSBridge.shared.sendTouchFrame(Data(bytes))
+        for touch in ending { contacts.removeValue(forKey: touch) }
+    }
+
+    private func updateMouse(_ touches: Set<UITouch>, event: UIEvent?, cancelled: Bool = false) {
+        guard let mouse = touches.first(where: { $0.type == .indirectPointer }) else { return }
+        let (x, y) = normalizedPoint(for: mouse.location(in: self))
+        mouseButtons = cancelled ? 0 : UInt8(truncatingIfNeeded: event?.buttonMask.rawValue ?? 0) & 7
+        PointerController.shared.moveAbsolute(x: x, y: y, extraButtons: mouseButtons)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        updateMouse(touches, event: event)
+        guard !trackpadMode, !rightClickArmed else { return }
+        for touch in touches where touch.type == .direct && zoom.picture(in: fittedPicture).contains(touch.location(in: self)) {
+            if let id = (UInt8(0)...1).first(where: { !contacts.values.contains($0) }) { contacts[touch] = id }
+        }
+        if !contacts.isEmpty { sendContacts() }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        updateMouse(touches, event: event)
+        if touches.contains(where: { contacts[$0] != nil }) { sendContacts() }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        updateMouse(touches, event: event)
+        if touches.contains(where: { contacts[$0] != nil }) { sendContacts(ending: touches) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        updateMouse(touches, event: event, cancelled: true)
+        if touches.contains(where: { contacts[$0] != nil }) { sendContacts(ending: touches) }
+    }
     var fillsDisplay = false {
         didSet {
             if fillsDisplay != oldValue {
@@ -109,12 +223,23 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
             addGestureRecognizer(hover)
         }
+        for recognizer in gestureRecognizers ?? [] { recognizer.delegate = self }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updateDrawableScale()
+        deviceObservers.removeAll()
         if window != nil {
+            for name: Notification.Name in [.GCKeyboardDidConnect, .GCKeyboardDidDisconnect,
+                                           .GCMouseDidConnect, .GCMouseDidDisconnect] {
+                NotificationCenter.default.publisher(for: name).receive(on: RunLoop.main)
+                    .sink { [weak self] _ in self?.refreshDevices() }.store(in: &deviceObservers)
+            }
+            NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.releaseHardwareInput() }.store(in: &deviceObservers)
+            refreshDevices()
             WinIOSBridge.shared.bindMetalLayer(metalLayer)
             pointerObservation = PointerController.shared.relativeMovements.sink { [weak self] point in
                 guard let self, self.zoom.isMagnified, CACurrentMediaTime() - self.lastSurfaceTouch > 0.4 else { return }
@@ -122,6 +247,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 self.applyZoom()
             }
         } else {
+            releaseContacts()
+            releaseHardwareInput()
             pointerObservation = nil
             releaseGuestDrag()
             WinIOSBridge.shared.unbindMetalLayerIfCurrent(metalLayer)
@@ -372,7 +499,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
         let (nx, ny) = normalizedPoint(for: gr.location(in: self))
-        PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: activeDragButtons)
+        PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: activeDragButtons | mouseButtons)
     }
 
     // MARK: - Software & Hardware Keyboard (USB HID Page 0x07)
@@ -391,35 +518,86 @@ final class MetalCanvasUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            if let key = press.key {
-                let code = key.keyCode.rawValue
-                if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: true)
-                    handled = true
-                }
-            }
+        let (codes, unhandled) = keyboardPresses(presses)
+        // HID modifiers come first when UIKit sends the entire chord in one event.
+        for code in codes.sorted(by: >) {
+            performKeyboardActions(hardwareKeys.press(code))
         }
-        if !handled { super.pressesBegan(presses, with: event) }
+        if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            if let key = press.key {
-                let code = key.keyCode.rawValue
-                if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: false)
-                    handled = true
-                }
-            }
-        }
-        if !handled { super.pressesEnded(presses, with: event) }
+        let (codes, unhandled) = keyboardPresses(presses)
+        for code in codes { performKeyboardActions(hardwareKeys.release(code)) }
+        if !unhandled.isEmpty { super.pressesEnded(unhandled, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        pressesEnded(presses, with: event)
+        let (codes, unhandled) = keyboardPresses(presses)
+        for code in codes { performKeyboardActions(hardwareKeys.release(code)) }
+        if !unhandled.isEmpty { super.pressesCancelled(unhandled, with: event) }
+    }
+
+    private func keyboardPresses(_ presses: Set<UIPress>) -> ([UInt8], Set<UIPress>) {
+        var codes: [UInt8] = []
+        var unhandled = Set<UIPress>()
+        for press in presses {
+            if let code = press.key?.keyCode.rawValue, (0x04...0xe7).contains(code) {
+                codes.append(UInt8(code))
+            } else {
+                unhandled.insert(press)
+            }
+        }
+        return (codes, unhandled)
+    }
+
+    private func performKeyboardActions(_ actions: [HardwareKeyboardMouse.Action]) {
+        for action in actions {
+            switch action {
+            case .key(let code, let down):
+                WinIOSBridge.shared.sendKeyHid(code, down: down)
+            case .togglePointer:
+                arrowKeyMouseEnabled.toggle()
+                onArrowKeyMouseChanged?(arrowKeyMouseEnabled)
+                tapHaptic.impactOccurred()
+            case .pointerChanged:
+                updateKeyboardPointer()
+            }
+        }
+    }
+
+    private func updateKeyboardPointer() {
+        let buttons = hardwareKeys.buttons
+        if keyboardButtons != buttons {
+            keyboardButtons = buttons
+            PointerController.shared.setKeyboardButtons(buttons, extraButtons: activeDragButtons | mouseButtons)
+        }
+        guard hardwareKeys.horizontal != 0 || hardwareKeys.vertical != 0 else {
+            pointerTask?.cancel()
+            pointerTask = nil
+            return
+        }
+        guard pointerTask == nil else { return }
+        moveKeyboardPointer(step: 2)
+        pointerTask = Task { @MainActor [weak self] in
+            let start = CACurrentMediaTime()
+            try? await Task.sleep(for: .milliseconds(170))
+            while self != nil && !Task.isCancelled {
+                let held = max(0, CACurrentMediaTime() - start - 0.17)
+                self?.moveKeyboardPointer(step: min(9, 2 + CGFloat(held) * 12))
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func moveKeyboardPointer(step: CGFloat) {
+        let x = CGFloat(hardwareKeys.horizontal)
+        let y = CGFloat(hardwareKeys.vertical)
+        let length = hypot(x, y)
+        guard length > 0 else { return }
+        PointerController.shared.moveRelative(dxPoints: x * step / length, dyPoints: y * step / length,
+                                              padWidth: bounds.width, padHeight: bounds.height,
+                                              extraButtons: activeDragButtons | mouseButtons)
     }
 
     private func sendCharacterAsHID(_ ch: Character) {
@@ -463,6 +641,7 @@ struct MetalDisplayView: UIViewRepresentable {
     @Binding var trackpadMode: Bool
     @Binding var rightClickArmed: Bool
     @Binding var keyboardVisible: Bool
+    var arrowKeyMouse: Binding<Bool>?
     var fillsDisplay = false
     var zoomResetRequest: Int?
     var framebufferSize: CGSize?
@@ -478,16 +657,16 @@ struct MetalDisplayView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
-        uiView.trackpadMode = trackpadMode
+        uiView.userTrackpadMode = trackpadMode
         uiView.fillsDisplay = fillsDisplay
         uiView.framebufferSize = framebufferSize
         uiView.zoomResetRequest = zoomResetRequest
         uiView.rightClickArmed = rightClickArmed
         uiView.onThreeFingerTap = onThreeFingerTap
-        if keyboardVisible && !uiView.isFirstResponder {
-            DispatchQueue.main.async { _ = uiView.becomeFirstResponder() }
-        } else if !keyboardVisible && uiView.isFirstResponder {
-            DispatchQueue.main.async { _ = uiView.resignFirstResponder() }
+        if let arrowKeyMouse {
+            uiView.arrowKeyMouseEnabled = arrowKeyMouse.wrappedValue
+            uiView.onArrowKeyMouseChanged = { arrowKeyMouse.wrappedValue = $0 }
         }
+        uiView.wantsKeyboard = keyboardVisible
     }
 }

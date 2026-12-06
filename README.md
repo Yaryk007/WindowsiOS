@@ -41,7 +41,7 @@ Both screenshots are from a physical iPhone Duo.
 
 These features describe the source tree. The release notes list what ships in each downloadable IPA. [Release notes](https://github.com/ibuhs/WindowsiOS/releases)
 
-- **Boot Windows on the device.** The app runs a prepared Windows 11 Arm64 virtual machine with the upstream ARM64 JIT engine and a Metal display.
+- **Set up and run Windows on the device.** Download and verify Microsoft’s Windows 11 Arm64 installer, build the virtual disk, and finish the first Windows sign-in on your iPhone or iPad.
 - **Pair on-device.** iOS and iPadOS 27 or later support pairing in Developer Mode. On version 26, import a pairing record for that device.
 - **Manage Windows machines.** Create a separate test VM, duplicate an existing machine, and see how much storage each uses. Save a restore point or export a backup to Files. [Machines and backups](docs/building.md#machines-and-backups)
 - **Use Windows full-screen or in Laptop mode.** Automatic layout uses the half-open hinge in portrait on iPhone Duo. You can also select either layout manually from the session menu.
@@ -52,14 +52,17 @@ These features describe the source tree. The release notes list what ships in ea
 - **Choose a performance profile.** Switch between **Cooler**, **Balanced**, and **Faster**. View live app RAM and thermal status, or use the experimental benchmark to compare Windows app launch time, peak RAM, and thermal state. [Performance settings](docs/building.md#performance-and-controls)
 - **Play with a controller.** Connect a GameSir or another iOS-compatible gamepad, then save button remaps and stick dead zones in **Controller Profiles**. [Controller setup](docs/building.md#use-a-game-controller)
 - **Try a larger translation cache.** Enable the optional 512 MB cache and compare it with the standard 384 MB setting on the same workload. [Translation cache settings](docs/building.md#compare-translation-cache-sizes)
+- **Use Windows by touch.** The guest sees a USB HID touchscreen with two simultaneous contacts. Use a finger to drag, or pinch inside a touch-aware Windows app. Turn on **Trackpad on Display** for pointer gestures and local zoom.
+- **Use arrow keys as a mouse.** Press both Ctrl keys together to switch modes. In mouse mode, hold the arrow keys to move the pointer. Keypad 0 left-clicks and keypad Decimal/Del right-clicks. The small keypad Enter still sends Enter.
+- **Connect a keyboard and mouse.** The session detects hardware that iOS exposes through Game Controller. With both connected, the canvas takes keyboard focus and switches to pointer controls. Disconnect either accessory to restore the selected touch or trackpad mode.
 
 ## Getting started
 
-You need a development-signed Windows iOS build, an iPhone or iPad on iOS or iPadOS 26 or later with Developer Mode, and a prepared Windows 11 Arm64 virtual machine. Building the app from source requires an Apple Silicon Mac. Prepare the VM on [Windows](#build-a-windows-vm-on-windows) or [macOS](docs/building.md#on-macos). [iPhone and iPad app build guide](docs/building.md#build-the-iphone-and-ipad-app)
+You need a development-signed Windows iOS build, Developer Mode, and at least 28 GiB of free storage for a new Windows VM. The embedded VPN build can pair and enable JIT on the device on iOS or iPadOS 27 and later. Version 26 still requires an existing pairing record or the supported external JIT flow. [iPhone and iPad app build guide](docs/building.md#build-the-iphone-and-ipad-app)
 
 1. **Install Windows iOS.** Use the embedded VPN build if your signing team can provision a packet tunnel. The external VPN build works with a separate installation of [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN).
 2. **Pair and enable JIT.** On version 27 or later, connect to Wi-Fi, tap **Enable JIT**, and allow Local Network access. If this device has no saved record, the app starts on-device pairing. In **Settings → Privacy & Security → Developer Mode**, tap **Pair with Windows iOS** and enter the code from the app. You can also use **Pairing Record** to import an existing record. Approve the local VPN configuration or connect LocalDevVPN, then return to Windows iOS.
-3. **Add your Windows VM.** Use **Import Windows Folder** to select a folder containing `code.fd`, `vars.fd`, and either `windows11.hvsparse` or `windows11.img`. If you have an HTTPS manifest for a prepared VM, use **Download Windows**.
+3. **Tap Install Windows.** Keep the app open while it downloads the 4.53 GB Windows 11 Pro Arm64 installer, builds the VM, and completes the first sign-in. If setup is interrupted, reopen the app and tap **Install Windows** again. You can also import a prepared VM or download one from an HTTPS manifest.
 4. **Start Windows.** The app saves the pairing record and machine files for later sessions. Shut down Windows from its Start menu before moving a disk, switching machines, restoring a point, or switching builds.
 
 ### Installing with SideStore
@@ -68,7 +71,7 @@ Use the `Windows-iOS-<version>-SideStore.ipa` build. It packages the app without
 
 ### Where Windows comes from
 
-The app ships without Windows media. Build a VM from the Windows 11 24H2 Arm64 retail ESD, import a compatible VM you already have, or download a prepared VM if you have its HTTPS manifest. [macOS VM provisioning](docs/building.md#on-macos) · [In-app download manifests](docs/building.md#offer-an-in-app-download)
+The app downloads and verifies the English (US) Windows 11 24H2 Arm64 retail ESD directly from Microsoft. It creates a 32 GiB virtual disk whose allocated size grows as Windows writes to it. The installer media is removed after Windows is applied. You can also import a compatible VM or download a prepared VM with an HTTPS manifest. [macOS VM provisioning](docs/building.md#on-macos) · [In-app download manifests](docs/building.md#offer-an-in-app-download)
 
 ### Build a Windows VM on Windows
 

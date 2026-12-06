@@ -9,7 +9,7 @@ Use an Apple Silicon Mac with Xcode 27.1 or later and a development signing team
 From the project root:
 
 ```sh
-brew install xcodegen meson ninja pkgconf libslirp python
+brew install xcodegen meson ninja pkgconf libslirp python sevenzip
 ./scripts/build_ios_deps.sh
 make -j8 all ios-lib
 make test-core

@@ -39,6 +39,7 @@ struct WindowsGuestView: View {
                     trackpadMode: laptop ? .constant(false) : $vm.trackpadMode,
                     rightClickArmed: $vm.rightClickArmed,
                     keyboardVisible: $vm.systemKeyboardVisible,
+                    arrowKeyMouse: $vm.arrowKeyMouse,
                     fillsDisplay: fillsDisplay,
                     zoomResetRequest: zoomResetRequest,
                     framebufferSize: CGSize(width: Int(vm.fbWidth), height: Int(vm.fbHeight)),
@@ -48,6 +49,15 @@ struct WindowsGuestView: View {
                 .opacity(externalDisplay ? 0 : 1)
                 .allowsHitTesting(!externalDisplay)
                 .accessibilityHidden(externalDisplay)
+                .overlay(alignment: .topLeading) {
+                    if vm.isInstallingWindows {
+                        Text(vm.localMachineStatus)
+                            .font(.footnote.weight(.medium))
+                            .padding(8)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(10)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if showSessionStats && vm.isVMRunning && displayCommandTask == nil {
                         SessionStatsBadge()
@@ -263,12 +273,17 @@ struct WindowsGuestView: View {
             Toggle("Fill Screen", isOn: $fillsDisplay)
             Toggle("Show RAM and Thermal Status", isOn: $showSessionStats)
             Button("Reset Zoom", systemImage: "minus.magnifyingglass") { zoomResetRequest += 1 }
+            Toggle("Arrow Keys Move Pointer", isOn: $vm.arrowKeyMouse)
             Toggle("Trackpad on Display", isOn: $vm.trackpadMode)
             Button("iOS Keyboard", systemImage: "keyboard") { vm.systemKeyboardVisible.toggle() }
             Button("Controller Profiles", systemImage: "gamecontroller") { showingControllerProfiles = true }
             Button("Performance", systemImage: "speedometer") { showingPerformance = true }
             Button("Shared Files", systemImage: "arrow.left.arrow.right") { showingSharedFiles = true }
             Button("Ctrl Alt Del", systemImage: "keyboard") { WinIOSBridge.shared.sendCtrlAltDel() }
+            Button("Windows Display Settings", systemImage: "display") {
+                sendDisplayCommand("ms-settings:display")
+            }
+            .disabled(!vm.usbKeyboardReady || displayCommandTask != nil)
             if vm.localVirtualDisplay {
                 Button("Install Display Driver", systemImage: "display", action: installDisplayDriver)
                     .disabled(!vm.usbKeyboardReady || displayCommandTask != nil)
@@ -292,7 +307,11 @@ struct WindowsGuestView: View {
                 vm.postureMode = .fullScreen
                 showsControls = false
             }
-            Button("Windows Power Button", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }
+            if vm.isInstallingWindows {
+                Button("Stop Setup", systemImage: "stop.circle", role: .destructive) { WinIOSBridge.shared.stopVM() }
+            } else {
+                Button("Windows Power Button", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }
+            }
             Button("Back to Windows iOS", systemImage: "chevron.backward") {
                 WinIOSBridge.shared.flushDisks()
                 dismiss()

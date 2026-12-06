@@ -196,12 +196,14 @@ extension VMViewModel {
                 isImportingLocalMachine = false
             }
             do {
-                let staging = try await LocalMachineDownload().stage(from: url, in: Self.downloadStage) { [weak self] update in
-                    guard let self else { return }
-                    Task { @MainActor in self.updateLocalMachineDownload(update) }
+                let downloader = LocalMachineDownload()
+                let update: @Sendable (LocalMachineDownload.Update) -> Void = { [weak self] progress in
+                    Task { @MainActor in self?.updateLocalMachineDownload(progress) }
                 }
+                let staging = try await downloader.stage(from: url, in: Self.downloadStage, update: update)
                 try Task.checkCancellation()
                 try installLocalMachine(staging)
+                try? FileManager.default.removeItem(at: Self.downloadStage)
             } catch {
                 if Task.isCancelled {
                     localMachineStatus = "Download canceled."
@@ -212,7 +214,7 @@ extension VMViewModel {
         }
     }
 
-    private func updateLocalMachineDownload(_ update: LocalMachineDownload.Update) {
+    func updateLocalMachineDownload(_ update: LocalMachineDownload.Update) {
         guard let task = localMachineDownloadTask, !task.isCancelled else { return }
         switch update {
         case .preparing:
@@ -223,10 +225,11 @@ extension VMViewModel {
             localMachineDownloadProgress = fraction
         case .verifying:
             localMachineStatus = "Verifying Windows files…"
+            localMachineDownloadProgress = nil
         }
     }
 
-    private func installLocalMachine(_ staging: URL) throws {
+    func installLocalMachine(_ staging: URL, bootWhenReady: Bool = true) throws {
         let files = FileManager.default
         let parent = Self.machineRoot
         try files.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -247,9 +250,8 @@ extension VMViewModel {
         } else {
             try files.moveItem(at: staging, to: destination)
         }
-        try? files.removeItem(at: Self.downloadStage)
         localMachineStatus = ""
-        bootProvisionedMachineIfReady()
+        if bootWhenReady { bootProvisionedMachineIfReady() }
     }
 
     private nonisolated static func copyLocalMachine(from source: URL) throws -> URL {

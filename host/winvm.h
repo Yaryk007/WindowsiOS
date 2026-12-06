@@ -25,6 +25,9 @@ typedef struct HvWinVmConfig {
     int enable_virtual_display;
     int log;
     int stats_interval;
+    /* Runs after a clean guest shutdown with vCPUs parked and disks flushed.
+       Return nonzero to boot again with the installer detached. */
+    int (*restart_after_shutdown)(int installer_attached);
 } HvWinVmConfig;
 
 int hv_winvm_create(const HvWinVmConfig *cfg, char *err, size_t errlen);
@@ -46,6 +49,8 @@ void hv_winvm_key_hid(uint8_t usage, int down);
 void hv_winvm_key_linux(uint16_t code, int down);
 /* Normalized tablet pointer: x_norm, y_norm in [0.0, 1.0] mapped to 0..32767;
  * buttons: bit0=Left, bit1=Right, bit2=Middle; wheel: -127..127. */
+void hv_winvm_touch(const uint8_t frame[16]);
+
 void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel);
 /* NULL removes the virtual gamepad. */
 void hv_winvm_gamepad(const HvGamepadState *state);

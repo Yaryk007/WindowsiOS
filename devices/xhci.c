@@ -47,6 +47,7 @@ enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SHO
 
 #define HID_DCI_IN 3 /* endpoint 1 IN */
 #define GAMEPAD_PORT 3
+#define TOUCH_PORT 4
 
 /* ---- Port 1: USB HID 1.11 Boot Keyboard ---- */
 
@@ -152,6 +153,34 @@ static const uint8_t gamepad_config_desc[34] = {
     7, 5, 0x81, 3, 16, 0, 4,                                       /* EP1 IN, maximum 16 bytes, 4 ms */
 };
 
+/* Port 4: Windows parallel-mode two-contact touchscreen. */
+#define FINGER_FIELDS     0x05, 0x0d, 0x09, 0x22, 0xa1, 2,       /* Finger logical collection */ \
+    0x09, 0x42, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 1, 0x81, 2, \
+    0x75, 7, 0x81, 3,                       /* tip switch and padding */ \
+    0x09, 0x51, 0x25, 127, 0x75, 8, 0x81, 2, /* contact ID */ \
+    0x05, 1, 0x26, 0xff, 0x7f, 0x75, 16, \
+    0x55, 0x0e, 0x65, 0x11,                 /* hundredths of a cm */ \
+    0x09, 0x30, 0x46, 0x40, 0x06, 0x81, 2,  /* X */ \
+    0x09, 0x31, 0x46, 0x84, 0x03, 0x81, 2,  /* Y */ \
+    0x45, 0, 0x55, 0, 0x65, 0, 0xc0
+static const uint8_t touch_report_desc[] = {
+    0x05, 0x0d, 0x09, 4, 0xa1, 1, 0x85, 1,
+    FINGER_FIELDS, FINGER_FIELDS,
+    0x05, 0x0d, 0x09, 0x56, 0x27, 0xff, 0xff, 0, 0,
+    0x55, 0x0c, 0x66, 1, 0x10, 0x81, 2,    /* scan time, 100 us */
+    0x55, 0, 0x65, 0, 0x09, 0x54, 0x25, 2, 0x75, 8, 0x81, 2,
+    0x85, 2, 0x09, 0x55, 0xb1, 2, 0xc0     /* maximum contact count */
+};
+#undef FINGER_FIELDS
+static const uint8_t touch_device_desc[] = {
+    18, 1, 0, 2, 0, 0, 0, 64, 0x27, 6, 3, 0, 0, 1, 1, 8, 9, 1
+};
+static const uint8_t touch_config_desc[] = {
+    9, 2, 34, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 1, 3, 0, 0, 0,
+    9, 0x21, 0x11, 1, 0, 1, 0x22, sizeof touch_report_desc, 0,
+    7, 5, 0x81, 3, 16, 0, 1
+};
 static const char *const strings[] = {
     NULL,
     "WindowsiOS",
@@ -161,6 +190,7 @@ static const char *const strings[] = {
     "TAB01",
     "Windows iOS Gamepad",
     "PAD01",
+    "WindowsiOS Touchscreen", "TOUCH01",
 };
 
 static int xlog(void) {
@@ -310,6 +340,12 @@ static int control(HvXhci *x, HvXhciSlot *sl, const uint8_t setup[8], uint8_t *o
     const uint8_t *rep_d = is_gamepad ? gamepad_report_desc : is_tab ? tab_report_desc : kbd_report_desc;
     int rep_d_len = cfg_d[25] | cfg_d[26] << 8;
 
+    if (sl->port == TOUCH_PORT) {
+        dev_d = touch_device_desc;
+        cfg_d = touch_config_desc;
+        rep_d = touch_report_desc;
+        rep_d_len = sizeof touch_report_desc;
+    }
     if (type == 0x80 && req == 6) { /* GET_DESCRIPTOR (device) */
         uint8_t dt = value >> 8, idx = value & 0xff;
         if (dt == 1) src = dev_d, len = 18;
@@ -348,6 +384,10 @@ static int control(HvXhci *x, HvXhciSlot *sl, const uint8_t setup[8], uint8_t *o
             memcpy(tmp, x->gamepad_state, sizeof x->gamepad_state);
             pthread_mutex_unlock(&x->mu);
             src = tmp, len = sizeof x->gamepad_state;
+        } else if (sl->port == TOUCH_PORT) {
+            if (value != 0x0302) return -1;
+            tmp[0] = 2; tmp[1] = 2;
+            src = tmp; len = 2;
         } else if (is_tab) src = x->tab_state, len = 6;
         else src = x->state, len = 8;
     } else if (type == 0xa1 && req == 2) { /* GET_IDLE */
@@ -556,6 +596,14 @@ static void run_ep_in(HvXhci *x) {
             x->delivered++;
         }
     }
+    slot = x->touch_slot;
+    while (slot && x->slots[slot].ep_running[HID_DCI_IN] && x->touch_head != x->touch_tail) {
+        const uint8_t *frame = x->touch_reports[x->touch_head % HV_XHCI_REPORTS];
+        if (!deliver_hid_in(x, slot, frame, 16)) break;
+        x->touch_head++;
+        x->delivered++;
+    }
+    if (x->touch_head == x->touch_tail) atomic_store_explicit(&x->touch_pending, 0, memory_order_relaxed);
     pthread_mutex_unlock(&x->mu);
 }
 
@@ -595,6 +643,7 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
     if (port == 1) x->kbd_slot = slot;
     else if (port == 2) x->tab_slot = slot;
     else if (port == GAMEPAD_PORT) x->gamepad_slot = slot;
+    else if (port == TOUCH_PORT) x->touch_slot = slot;
     init_ring_from_ctx(x, slot, 1);
     return CC_SUCCESS;
 }
@@ -663,6 +712,7 @@ static void run_commands(HvXhci *x) {
         case TRB_DISABLE_SLOT:
             if (slot >= 1 && slot <= HV_XHCI_SLOTS) {
                 if (slot == x->kbd_slot) x->kbd_slot = 0;
+                if (slot == x->touch_slot) x->touch_slot = 0;
                 if (slot == x->tab_slot) x->tab_slot = 0;
                 if (slot == x->gamepad_slot) x->gamepad_slot = 0;
                 memset(&x->slots[slot], 0, sizeof x->slots[slot]);
@@ -794,6 +844,9 @@ static void reset(HvXhci *x) {
     x->tab_slot = 0;
     x->gamepad_slot = 0;
     pthread_mutex_lock(&x->mu);
+    x->touch_slot = 0;
+    x->touch_head = x->touch_tail;
+    atomic_store_explicit(&x->touch_pending, 0, memory_order_relaxed);
     ports_connect_init(x);
     x->gamepad_head = x->gamepad_tail = 0;
     if (x->gamepad_connected) {
@@ -991,6 +1044,16 @@ void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
     hv_machine_wake(x->m);
 }
 
+void hv_xhci_touch(HvXhci *x, const uint8_t frame[16]) {
+    if (!x) return;
+    pthread_mutex_lock(&x->mu);
+    if (x->touch_tail - x->touch_head == HV_XHCI_REPORTS) x->touch_head++;
+    memcpy(x->touch_reports[x->touch_tail++ % HV_XHCI_REPORTS], frame, 16);
+    atomic_store_explicit(&x->touch_pending, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&x->mu);
+    hv_machine_wake(x->m);
+}
+
 void hv_xhci_tablet(HvXhci *x, int abs_x, int abs_y, uint8_t buttons, int8_t wheel) {
     if (!x) return;
     if (abs_x < 0) abs_x = 0;
@@ -1085,7 +1148,8 @@ void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down) {
 
 void hv_xhci_poll(HvXhci *x) {
     if (!x || (x->rhead == x->rtail && x->thead == x->ttail &&
-               !atomic_load_explicit(&x->gamepad_pending, memory_order_relaxed))) return;
+               !atomic_load_explicit(&x->gamepad_pending, memory_order_relaxed) &&
+               !atomic_load_explicit(&x->touch_pending, memory_order_relaxed))) return;
     run_ep_in(x);
 }
 

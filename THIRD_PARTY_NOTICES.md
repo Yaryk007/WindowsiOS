@@ -34,9 +34,10 @@ The [iOS dependency build](scripts/build_ios_deps.sh) stages these libraries in 
 
 ## Firmware, drivers, and guest software
 
-- **TianoCore EDK2 ArmVirtQemu** supplies Arm64 UEFI firmware. The provisioner gets it from Homebrew’s QEMU package. The firmware has its own licenses, including BSD-2-Clause-Patent. [Homebrew QEMU firmware notices](docs/licenses/EDK2.txt) · [ArmVirtPkg](https://github.com/tianocore/edk2/tree/master/ArmVirtPkg) · [QEMU](https://www.qemu.org/)
+- **TianoCore EDK2 ArmVirtQemu** supplies Arm64 UEFI firmware. The Mac provisioner gets it from Homebrew’s QEMU package. The app bundles the firmware from QEMU 10.2.0. The firmware has its own licenses, including BSD-2-Clause-Patent. [Homebrew QEMU firmware notices](docs/licenses/EDK2.txt) · [ArmVirtPkg](https://github.com/tianocore/edk2/tree/master/ArmVirtPkg) · [QEMU](https://www.qemu.org/)
 - **virtio-win**, from Red Hat and contributors, supplies the Windows Arm64 NetKVM network driver used in provisioning and the optional VirtIO GPU display driver. Its source is distributed under the terms in the driver project, and the downloaded driver package carries its own notices. [Driver source](https://github.com/virtio-win/kvm-guest-drivers-windows) · [Driver package downloads](https://github.com/virtio-win/virtio-win-pkg-scripts#downloads)
-- **wimlib** supplies the tools the Mac provisioner uses to read and prepare Windows installer images. [wimlib](https://wimlib.net/)
+- **wimlib 1.14.4** reads Windows installer images in the app and in desktop provisioning. The iOS build script downloads the source and bundles its license. [wimlib source and license](https://wimlib.net/downloads/)
+- **FatFs R0.16** formats the virtual installer partitions and reads setup markers from the EFI partition. The iOS build script downloads the source and bundles its license. [FatFs source and license](https://elm-chan.org/fsw/ff/)
 - **Microsoft Windows 11 Arm64** is supplied by users under Microsoft’s license terms. Microsoft Edge, the Windows desktop, and related Microsoft branding appear in the documentation screenshots. Google Antigravity, shown in legacy upstream screenshots, is provided separately by Google under its own terms. [Microsoft Windows Arm64 download](https://www.microsoft.com/en-us/software-download/windows11arm64)
 
 ## Binary distribution

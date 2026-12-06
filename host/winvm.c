@@ -40,6 +40,7 @@ static unsigned display_frame_limit = 60;
 static _Atomic(HvFbDisplay *) display_fb;
 
 static void (*exit_cb)(int reason);
+static int (*restart_after_shutdown)(int installer_attached);
 
 int hv_winvm_share_up(void) { return share_on; }
 HvMachine *hv_winvm_machine(void) { return &m; }
@@ -162,6 +163,7 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
         return fail(err, errlen, "UEFI firmware (code.fd) and NVRAM (vars.fd) are required.");
 
     atomic_store(&stop_requested, 0);
+    restart_after_shutdown = c->restart_after_shutdown;
 
     struct sigaction ill = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
     ill.sa_sigaction = on_ill;
@@ -296,9 +298,22 @@ int hv_winvm_run_cpu0(void) {
     for (;;) {
         int r = hv_run(&cpus[0]);
         hv_winvm_flush_disks();
-        /* PSCI SYSTEM_RESET sets halted == 2: perform warm reboot without tearing down RAM/JIT! */
-        if (cpus[0].halted == 2 && !atomic_load(&stop_requested)) {
-            fprintf(stderr, "winvm: guest requested PSCI SYSTEM_RESET — rebooting...\n");
+        int reboot = cpus[0].halted == 2;
+        if (restart_after_shutdown && r == HV_EXIT_HALT && cpus[0].halted == 1 &&
+            !atomic_load(&stop_requested)) {
+            join_secondaries();
+            int disk_ok = disk0.fd < 0 || hv_disk_sync(&disk0) == 0;
+            int vars_ok = !board.flash1 || board.flash1->fd < 0 || fsync(board.flash1->fd) == 0;
+            if (disk_ok && vars_ok) reboot = restart_after_shutdown(board.nvme1 != NULL);
+            if (board.nvme1) {
+                board.pcie->dev[board.nvme1->pci.slot] = NULL;
+                board.nvme1 = NULL;
+                hv_disk_close(&disk1);
+            }
+            if (!reboot) restart_after_shutdown = NULL;
+        }
+        if (reboot && !atomic_load(&stop_requested)) {
+            fprintf(stderr, "winvm: rebooting the guest...\n");
             join_secondaries();
             /* Reset GIC, ITS, PCIe, and pflash state for warm reboot */
             if (board.gic) {
@@ -393,6 +408,10 @@ void hv_winvm_key_hid(uint8_t usage, int down) {
 
 void hv_winvm_key_linux(uint16_t code, int down) {
     if (board.usb) hv_xhci_key_linux(board.usb, code, down);
+}
+
+void hv_winvm_touch(const uint8_t frame[16]) {
+    hv_xhci_touch(board.usb, frame);
 }
 
 void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel) {
