@@ -68,7 +68,14 @@ You need a development-signed Windows iOS build, Developer Mode, and at least 28
 
 ### Installing with SideStore
 
-Use the `Windows-iOS-<version>-SideStore.ipa` build. It packages the app without the embedded JIT helper because SideStore can leave that helper’s bundle ID unchanged during signing. Set up StikDebug and your local VPN, then tap **Enable JIT with StikDebug** in Windows iOS. JIT availability depends on your device and OS version. [SideStore compatibility issue](https://github.com/SideStore/SideStore/issues/1724) · [SideStore JIT setup](https://docs.sidestore.io/docs/advanced/jit) · [Build the SideStore IPA](docs/building.md#build-an-ipa-for-sidestore)
+Use the `Windows-iOS-<version>-SideStore.ipa` build. It pairs and enables JIT on the device without StikDebug or a computer. SideStore cannot re-sign the ExtensionKit JIT helper, so this IPA ships a classic **WindowsiOS JIT Process** extension in `PlugIns` instead. SideStore registers it with your app's bundle ID like any other app extension.
+
+1. Install the IPA with SideStore. A free account uses one extra App ID for the helper.
+2. Install [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN). In Windows iOS, tap **Connect LocalDevVPN**.
+3. On iOS 27 or later, tap **Pair This Device**. In **Settings → Privacy & Security → Developer Mode**, tap **Pair with Windows iOS** and enter the code. On iOS 26, import a pairing record through **Pairing Record**.
+4. Tap **Enable JIT**, then **Install Windows**.
+
+JIT availability depends on your device and OS version. [SideStore compatibility issue](https://github.com/SideStore/SideStore/issues/1724) · [Build the SideStore IPA](docs/building.md#build-an-ipa-for-sidestore)
 
 ### Where Windows comes from
 

@@ -87,11 +87,21 @@ mkdir "$staging/Payload"
 ditto "$app" "$packaged_app"
 if [[ "$mode" == sidestore ]]; then
     # SideStore currently skips ExtensionKit bundles in Extensions when rewriting IDs.
-    rm -rf "$packaged_app/Extensions" "$packaged_app/Frameworks/StikJIT.framework"
-    if [[ -n "$(find "$packaged_app" -name '*.appex' -print -quit)" ]]; then
-        echo "The SideStore package must have no app extensions." >&2
+    # The classic PlugIns JIT helper stays: SideStore re-signs it, so pairing and
+    # JIT work on the device without StikDebug.
+    rm -rf "$packaged_app/Extensions"
+    if [[ ! -d "$packaged_app/PlugIns/WindowsiOSJITProcess.appex" ||
+          ! -d "$packaged_app/Frameworks/StikJIT.framework" ]]; then
+        echo "The SideStore package is missing the on-device JIT helper." >&2
         exit 1
     fi
+    if [[ -n "$(find "$packaged_app" -name '*.appex' -not -path '*/PlugIns/WindowsiOSJITProcess.appex' -print -quit)" ]]; then
+        echo "The SideStore package must have no other app extensions." >&2
+        exit 1
+    fi
+    for code in "$packaged_app/PlugIns/WindowsiOSJITProcess.appex" "$packaged_app/Frameworks/StikJIT.framework"; do
+        rm -rf "$code/_CodeSignature" "$code/embedded.mobileprovision"
+    done
     if codesign -d "$packaged_app/WindowsiOSLocal" >/dev/null 2>&1; then
         codesign --remove-signature "$packaged_app/WindowsiOSLocal"
     fi

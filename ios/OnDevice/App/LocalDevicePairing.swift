@@ -13,7 +13,10 @@ final class LocalDevicePairing: NSObject, ObservableObject, @preconcurrency NetS
     @Published private(set) var status = ""
     @Published private(set) var pin: String?
 
-    private let taskID = "\(Bundle.main.bundleIdentifier ?? "").pairing"
+    // Re-signers such as SideStore change the bundle ID but not the permitted task list,
+    // and registering an identifier that is not listed there raises an exception.
+    private let taskID = (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?
+        .first { $0.hasSuffix(".pairing") } ?? "\(Bundle.main.bundleIdentifier ?? "").pairing"
     private let notificationID = "windowsios.local-pairing"
     private var attempt: UUID?
     private var listener: LocalPairingListener?

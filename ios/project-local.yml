@@ -70,6 +70,8 @@ targets:
       - sdk: CFNetwork.framework
       - target: WindowsiOSJITHelper
         embed: true
+      - target: WindowsiOSJITProcess
+        embed: true
       - framework: deps/StikJIT.xcframework
         link: false
         embed: true
@@ -83,6 +85,7 @@ targets:
       - path: OnDevice/JITHelper
         excludes: [Info.plist]
       - path: OnDevice/JITService.swift
+      - path: OnDevice/JITRunner.swift
       - path: Sources/Resources/henge-jit.js
         buildPhase: resources
     info:
@@ -96,6 +99,44 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(WINDOWSIOS_LOCAL_BUNDLE_ID).JITHelper
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../../Frameworks
+    dependencies:
+      - framework: deps/StikJIT.xcframework
+        embed: false
+
+  # Classic app extension in PlugIns: SideStore rewrites its bundle ID, so re-signed
+  # builds can still pair and enable JIT on the device.
+  WindowsiOSJITProcess:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: OnDevice/JITProcess
+        excludes: [Info.plist]
+      - path: OnDevice/JITRunner.swift
+      - path: Sources/Resources/henge-jit.js
+        buildPhase: resources
+    info:
+      path: OnDevice/JITProcess/Info.plist
+      properties:
+        CFBundleDisplayName: WindowsiOS JIT Process
+        CFBundlePackageType: XPC!
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSBonjourServices: [_remotepairing._tcp]
+        NSLocalNetworkUsageDescription: Windows iOS uses the on-device developer connection to enable JIT.
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: WindowsiOSJITProcessHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WINDOWSIOS_LOCAL_BUNDLE_ID).JITProcess
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         APPLICATION_EXTENSION_API_ONLY: YES
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../../Frameworks

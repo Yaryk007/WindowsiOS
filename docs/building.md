@@ -45,7 +45,7 @@ After building the iOS dependencies and emulator library, run:
 ./scripts/build_windowsios_local.sh sidestore
 ```
 
-The script writes an unsigned `build/Windows-iOS-<version>-SideStore.ipa`. Install it with SideStore, set up StikDebug and your local VPN, then use **Enable JIT with StikDebug** in Windows iOS. This package omits the ExtensionKit helper that affected SideStore versions skip when rewriting bundle IDs. Whether SideStore grants increased memory depends on the signing profile and SideStore version. [SideStore ExtensionKit issue](https://github.com/SideStore/SideStore/issues/1724) · [SideStore JIT setup](https://docs.sidestore.io/docs/advanced/jit)
+The script writes an unsigned `build/Windows-iOS-<version>-SideStore.ipa`. Install it with SideStore, connect LocalDevVPN, then use **Pair This Device** (iOS 27 or later) and **Enable JIT** in Windows iOS. The package omits the ExtensionKit helper, which affected SideStore versions skip when rewriting bundle IDs. Instead, it ships the classic `PlugIns/WindowsiOSJITProcess.appex` helper, which SideStore re-signs, so no StikDebug or computer is needed. Whether SideStore grants increased memory depends on the signing profile and SideStore version. [SideStore ExtensionKit issue](https://github.com/SideStore/SideStore/issues/1724)
 
 ## Prepare a Windows VM
 
